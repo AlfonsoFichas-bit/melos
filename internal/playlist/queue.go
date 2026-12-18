@@ -2,6 +2,7 @@ package playlist
 
 import (
 	"image"
+	"image/color"
 	"io/fs"
 	"math/rand"
 	"os"
@@ -25,15 +26,17 @@ const (
 
 // Track represents a single item in the playback queue.
 type Track struct {
-	ID         int
-	Path       string
-	Title      string
-	Artist     string
-	Album      string
-	Duration   time.Duration
-	ThumbImage image.Image
-	CoverImage image.Image
-	MetaLoaded bool
+	ID          int
+	Path        string
+	Title       string
+	Artist      string
+	Album       string
+	Duration    time.Duration
+	ThumbImage  image.Image
+	CoverImage  image.Image
+	AccentColor color.NRGBA
+	HasAccent   bool
+	MetaLoaded  bool
 }
 
 // Queue manages the list of tracks, search filtering, repeat, and shuffle order.
@@ -143,8 +146,8 @@ func (q *Queue) AddPaths(paths []string) []*Track {
 	return added
 }
 
-// UpdateTrackMetadata applies enriched metadata and processed artwork to a track by ID.
-func (q *Queue) UpdateTrackMetadata(id int, title, artist, album string, dur time.Duration, thumb, cover image.Image) bool {
+// UpdateTrackMetadata applies enriched metadata, processed artwork, and cover accent color to a track by ID.
+func (q *Queue) UpdateTrackMetadata(id int, title, artist, album string, dur time.Duration, thumb, cover image.Image, accent color.NRGBA, hasAccent bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
@@ -162,6 +165,8 @@ func (q *Queue) UpdateTrackMetadata(id int, title, artist, album string, dur tim
 			}
 			t.ThumbImage = thumb
 			t.CoverImage = cover
+			t.AccentColor = accent
+			t.HasAccent = hasAccent
 			t.MetaLoaded = true
 			return true
 		}

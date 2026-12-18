@@ -19,35 +19,40 @@ const (
 
 // Palette defines every surface, text, border, and accent color for a theme variant.
 type Palette struct {
-	IsDark        bool
-	ListBG        color.NRGBA
-	PlayerBG      color.NRGBA
-	ToolbarBG     color.NRGBA
-	Divider       color.NRGBA
-	RowActive     color.NRGBA
-	RowHover      color.NRGBA
-	BtnHover      color.NRGBA
-	TextPrimary   color.NRGBA
-	TextSecondary color.NRGBA
-	TextMuted     color.NRGBA
-	Accent        color.NRGBA
-	AccentBorder  color.NRGBA
-	TrackBG       color.NRGBA
-	TrackBorder   color.NRGBA
-	SearchBG      color.NRGBA
-	SearchBorder  color.NRGBA
-	SearchFocus   color.NRGBA
-	ScrollBar     color.NRGBA
-	ToastBG       color.NRGBA
-	ToastFG       color.NRGBA
+	IsDark              bool
+	PerPixelTranslucent bool
+	SurfaceAlpha        uint8
+	ListBG              color.NRGBA
+	PlayerBG            color.NRGBA
+	ToolbarBG           color.NRGBA
+	OverlayBG           color.NRGBA
+	Divider             color.NRGBA
+	RowActive           color.NRGBA
+	RowHover            color.NRGBA
+	BtnHover            color.NRGBA
+	TextPrimary         color.NRGBA
+	TextSecondary       color.NRGBA
+	TextMuted           color.NRGBA
+	Accent              color.NRGBA
+	AccentBorder        color.NRGBA
+	TrackBG             color.NRGBA
+	TrackBorder         color.NRGBA
+	SearchBG            color.NRGBA
+	SearchBorder        color.NRGBA
+	SearchFocus         color.NRGBA
+	ScrollBar           color.NRGBA
+	ToastBG             color.NRGBA
+	ToastFG             color.NRGBA
 }
 
 // LightPalette matches docs/screenshot.png 1:1.
 var LightPalette = Palette{
 	IsDark:        false,
+	SurfaceAlpha:  0xFF,
 	ListBG:        color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF},
 	PlayerBG:      color.NRGBA{R: 0xF7, G: 0xF7, B: 0xF8, A: 0xFF},
 	ToolbarBG:     color.NRGBA{R: 0xFA, G: 0xFA, B: 0xFB, A: 0xFF},
+	OverlayBG:     color.NRGBA{R: 0xFA, G: 0xFA, B: 0xFB, A: 0xFF},
 	Divider:       color.NRGBA{R: 0xD6, G: 0xD6, B: 0xDB, A: 0xFF},
 	RowActive:     color.NRGBA{R: 0xE2, G: 0xE2, B: 0xE5, A: 0xFF},
 	RowHover:      color.NRGBA{R: 0xF3, G: 0xF3, B: 0xF6, A: 0xFF},
@@ -70,9 +75,11 @@ var LightPalette = Palette{
 // DarkPalette is the refined dark counterpart preserving the exact visual hierarchy.
 var DarkPalette = Palette{
 	IsDark:        true,
+	SurfaceAlpha:  0xFF,
 	ListBG:        color.NRGBA{R: 0x1E, G: 0x1E, B: 0x22, A: 0xFF},
 	PlayerBG:      color.NRGBA{R: 0x18, G: 0x18, B: 0x1B, A: 0xFF},
 	ToolbarBG:     color.NRGBA{R: 0x24, G: 0x24, B: 0x29, A: 0xFF},
+	OverlayBG:     color.NRGBA{R: 0x24, G: 0x24, B: 0x29, A: 0xFF},
 	Divider:       color.NRGBA{R: 0x32, G: 0x32, B: 0x39, A: 0xFF},
 	RowActive:     color.NRGBA{R: 0x33, G: 0x33, B: 0x3B, A: 0xFF},
 	RowHover:      color.NRGBA{R: 0x28, G: 0x28, B: 0x2F, A: 0xFF},
@@ -92,21 +99,31 @@ var DarkPalette = Palette{
 	ToastFG:       color.NRGBA{R: 0x18, G: 0x18, B: 0x1B, A: 0xFF},
 }
 
-// MelosTheme implements fyne.Theme with seamless Light, Dark, and System-auto modes.
+// MelosTheme implements fyne.Theme with Light, Dark, System-auto, adaptive album-cover colors,
+// and per-pixel frosted glass surface translucency.
 type MelosTheme struct {
-	mu   sync.RWMutex
-	base fyne.Theme
-	mode ThemeMode
+	mu                  sync.RWMutex
+	base                fyne.Theme
+	mode                ThemeMode
+	dynamicEnabled      bool
+	hasCoverAccent      bool
+	coverAccent         color.NRGBA
+	perPixelTranslucent bool
+	surfaceAlpha        uint8
 }
 
-// NewMelosTheme constructs the theme initialized to the given mode.
-func NewMelosTheme(mode ThemeMode) *MelosTheme {
+// NewMelosTheme constructs the theme initialized with mode and optional cover accent state.
+func NewMelosTheme(mode ThemeMode, dynamicEnabled bool, coverAccent color.NRGBA, hasCoverAccent bool) *MelosTheme {
 	if mode != ThemeLight && mode != ThemeDark {
 		mode = ThemeAuto
 	}
 	return &MelosTheme{
-		base: theme.DefaultTheme(),
-		mode: mode,
+		base:           theme.DefaultTheme(),
+		mode:           mode,
+		dynamicEnabled: dynamicEnabled,
+		coverAccent:    coverAccent,
+		hasCoverAccent: hasCoverAccent,
+		surfaceAlpha:   0xFF,
 	}
 }
 
@@ -117,11 +134,39 @@ func (m *MelosTheme) Mode() ThemeMode {
 	return m.mode
 }
 
-// SetMode updates the theme mode.
-func (m *MelosTheme) SetMode(mode ThemeMode) {
+// DynamicColorsEnabled reports whether album-cover adaptive colors are enabled.
+func (m *MelosTheme) DynamicColorsEnabled() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.dynamicEnabled
+}
+
+// CoverAccent returns the currently active raw cover accent and whether one is set.
+func (m *MelosTheme) CoverAccent() (color.NRGBA, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.coverAccent, m.hasCoverAccent
+}
+
+// SurfaceAlpha returns whether per-pixel framebuffer translucency is active and its surface alpha.
+func (m *MelosTheme) SurfaceAlpha() (bool, uint8) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.perPixelTranslucent, m.surfaceAlpha
+}
+
+// SetSurfaceAlpha updates per-pixel frosted surface alpha in-place without triggering a global
+// SetTheme broadcast (keeping active slider drags inside modals smooth and uninterrupted).
+func (m *MelosTheme) SetSurfaceAlpha(perPixel bool, alpha uint8) bool {
+	if !perPixel {
+		alpha = 0xFF
+	}
 	m.mu.Lock()
-	m.mode = mode
+	changed := m.perPixelTranslucent != perPixel || m.surfaceAlpha != alpha
+	m.perPixelTranslucent = perPixel
+	m.surfaceAlpha = alpha
 	m.mu.Unlock()
+	return changed
 }
 
 // EffectiveVariant resolves the active light/dark variant for the given OS variant.
@@ -140,23 +185,34 @@ func (m *MelosTheme) EffectiveVariant(systemVariant fyne.ThemeVariant) fyne.Them
 	}
 }
 
-// PaletteFor returns the Palette corresponding to the resolved variant.
+// PaletteFor returns the resolved Palette (including album cover adaptation and frosted surface alpha).
 func (m *MelosTheme) PaletteFor(systemVariant fyne.ThemeVariant) Palette {
+	m.mu.RLock()
+	dyn := m.dynamicEnabled
+	hasAcc := m.hasCoverAccent
+	acc := m.coverAccent
+	perPixel := m.perPixelTranslucent
+	surfAlpha := m.surfaceAlpha
+	m.mu.RUnlock()
+
+	base := LightPalette
 	if m.EffectiveVariant(systemVariant) == theme.VariantDark {
-		return DarkPalette
+		base = DarkPalette
 	}
-	return LightPalette
+	p := DeriveDynamicPalette(base, acc, dyn && hasAcc)
+	return ApplyPaletteTranslucency(p, perPixel, surfAlpha)
 }
 
 func (m *MelosTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
 	eff := m.EffectiveVariant(variant)
-	p := LightPalette
-	if eff == theme.VariantDark {
-		p = DarkPalette
-	}
+	p := m.PaletteFor(variant)
 
 	switch name {
 	case theme.ColorNameBackground:
+		if p.PerPixelTranslucent && p.SurfaceAlpha < 0xFF {
+			// Clear OpenGL backbuffer to alpha 0 so translucent panes composite once over OS blur.
+			return color.NRGBA{R: 0, G: 0, B: 0, A: 0}
+		}
 		return p.PlayerBG
 	case theme.ColorNameForeground:
 		return p.TextPrimary
@@ -181,9 +237,15 @@ func (m *MelosTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) 
 	case theme.ColorNameScrollBar:
 		return p.ScrollBar
 	case theme.ColorNameMenuBackground:
-		return p.ToolbarBG
+		return p.OverlayBG
 	case theme.ColorNameOverlayBackground:
-		return p.ToolbarBG
+		return p.OverlayBG
+	case theme.ColorNameShadow:
+		if p.PerPixelTranslucent && p.SurfaceAlpha < 0xFF {
+			// Subtle modal scrim so live frosted glass behind Settings remains clearly visible.
+			return color.NRGBA{R: 0, G: 0, B: 0, A: 0x1E}
+		}
+		return m.base.Color(name, eff)
 	default:
 		return m.base.Color(name, eff)
 	}
@@ -239,5 +301,5 @@ func CurrentTheme() fyne.Theme {
 	if a := fyne.CurrentApp(); a != nil && a.Settings().Theme() != nil {
 		return a.Settings().Theme()
 	}
-	return NewMelosTheme(ThemeAuto)
+	return NewMelosTheme(ThemeAuto, true, color.NRGBA{}, false)
 }

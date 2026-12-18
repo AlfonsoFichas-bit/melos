@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gopxl/beep/v2"
@@ -35,6 +36,13 @@ type Engine struct {
 
 	volume float64 // linear 0.0 to 1.0
 	muted  bool
+
+	// Lock-free playback & 3-band audio state for 60 FPS UI visualizer
+	playingAtomic  atomic.Bool
+	bandLowBits    atomic.Uint64
+	bandMidBits    atomic.Uint64
+	bandHighBits   atomic.Uint64
+	lastSampleNano atomic.Int64
 
 	gen          uint64
 	onTrackEnded func()
@@ -108,6 +116,10 @@ func (e *Engine) LoadAndPlay(path string) (time.Duration, error) {
 	if format.SampleRate != e.speakerSR {
 		s = beep.Resample(4, format.SampleRate, e.speakerSR, streamer)
 	}
+	s = &levelMeterStreamer{
+		inner:  s,
+		engine: e,
+	}
 
 	volGain, silent := linearToVolume(e.volume, e.muted)
 	e.volumeCtrl = &effects.Volume{
@@ -120,6 +132,7 @@ func (e *Engine) LoadAndPlay(path string) (time.Duration, error) {
 		Streamer: e.volumeCtrl,
 		Paused:   false,
 	}
+	e.playingAtomic.Store(true)
 
 	seq := beep.Seq(e.ctrl, beep.Callback(func() {
 		go e.handleTrackFinished(currentGen)
@@ -135,6 +148,8 @@ func (e *Engine) handleTrackFinished(gen uint64) {
 		e.mu.Unlock()
 		return
 	}
+	e.playingAtomic.Store(false)
+	e.resetBands()
 	cb := e.onTrackEnded
 	e.mu.Unlock()
 
@@ -166,6 +181,8 @@ func (e *Engine) closeCurrentLocked() {
 	e.ctrl = nil
 	e.volumeCtrl = nil
 	e.format = beep.Format{}
+	e.playingAtomic.Store(false)
+	e.resetBands()
 }
 
 // TogglePlayPause toggles between playing and paused. Returns the new playing state.
@@ -174,12 +191,17 @@ func (e *Engine) TogglePlayPause() bool {
 	defer e.mu.Unlock()
 
 	if e.ctrl == nil {
+		e.playingAtomic.Store(false)
 		return false
 	}
 	speaker.Lock()
 	e.ctrl.Paused = !e.ctrl.Paused
 	playing := !e.ctrl.Paused
 	speaker.Unlock()
+	e.playingAtomic.Store(playing)
+	if !playing {
+		e.resetBands()
+	}
 	return playing
 }
 
@@ -189,25 +211,21 @@ func (e *Engine) SetPaused(paused bool) {
 	defer e.mu.Unlock()
 
 	if e.ctrl == nil {
+		e.playingAtomic.Store(false)
 		return
 	}
 	speaker.Lock()
 	e.ctrl.Paused = paused
 	speaker.Unlock()
+	e.playingAtomic.Store(!paused)
+	if paused {
+		e.resetBands()
+	}
 }
 
-// IsPlaying reports whether a track is currently loaded and actively playing.
+// IsPlaying reports whether a track is currently loaded and actively playing (lock-free).
 func (e *Engine) IsPlaying() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if e.ctrl == nil {
-		return false
-	}
-	speaker.Lock()
-	paused := e.ctrl.Paused
-	speaker.Unlock()
-	return !paused
+	return e.playingAtomic.Load()
 }
 
 // HasTrack reports whether an audio stream is currently loaded.
@@ -368,4 +386,84 @@ func linearToVolume(linear float64, muted bool) (float64, bool) {
 	}
 	// Smooth perceptual gain curve (Base 2: -5 is ~1/32 amplitude, 0 is unity).
 	return math.Log2(linear) * 1.4, false
+}
+
+func (e *Engine) resetBands() {
+	e.bandLowBits.Store(0)
+	e.bandMidBits.Store(0)
+	e.bandHighBits.Store(0)
+	e.lastSampleNano.Store(0)
+}
+
+// AudioBands returns lock-free normalized [0..1] energy for Low, Mid, and High frequency bands.
+func (e *Engine) AudioBands() (low, mid, high float64) {
+	last := e.lastSampleNano.Load()
+	if last == 0 || time.Now().UnixNano()-last > int64(140*time.Millisecond) {
+		return 0, 0, 0
+	}
+	low = math.Float64frombits(e.bandLowBits.Load())
+	mid = math.Float64frombits(e.bandMidBits.Load())
+	high = math.Float64frombits(e.bandHighBits.Load())
+	return low, mid, high
+}
+
+// levelMeterStreamer taps the audio stream with two lightweight one-pole IIR filters
+// to extract bass, mid, and treble RMS energy without allocations or lock contention.
+type levelMeterStreamer struct {
+	inner  beep.Streamer
+	engine *Engine
+	lp1    float64
+	lp2    float64
+}
+
+func (m *levelMeterStreamer) Stream(samples [][2]float64) (n int, ok bool) {
+	n, ok = m.inner.Stream(samples)
+	if n <= 0 {
+		m.engine.resetBands()
+		return n, ok
+	}
+
+	const alphaLow = 0.038 // ~270 Hz cutoff at 44.1 kHz
+	const alphaMid = 0.28  // ~2.4 kHz cutoff at 44.1 kHz
+
+	lp1 := m.lp1
+	lp2 := m.lp2
+	var sumLow, sumMid, sumHigh float64
+
+	for i := 0; i < n; i++ {
+		mono := (samples[i][0] + samples[i][1]) * 0.5
+		lp1 += alphaLow * (mono - lp1)
+		lp2 += alphaMid * (mono - lp2)
+
+		low := lp1
+		mid := lp2 - lp1
+		high := mono - lp2
+
+		sumLow += low * low
+		sumMid += mid * mid
+		sumHigh += high * high
+	}
+	m.lp1 = lp1
+	m.lp2 = lp2
+
+	invN := 1.0 / float64(n)
+	rmsLow := math.Sqrt(sumLow * invN)
+	rmsMid := math.Sqrt(sumMid * invN)
+	rmsHigh := math.Sqrt(sumHigh * invN)
+
+	// Perceptual soft-knee compression to [0, 1]
+	bLow := 1.0 - math.Exp(-rmsLow*5.8)
+	bMid := 1.0 - math.Exp(-rmsMid*9.2)
+	bHigh := 1.0 - math.Exp(-rmsHigh*14.5)
+
+	m.engine.bandLowBits.Store(math.Float64bits(bLow))
+	m.engine.bandMidBits.Store(math.Float64bits(bMid))
+	m.engine.bandHighBits.Store(math.Float64bits(bHigh))
+	m.engine.lastSampleNano.Store(time.Now().UnixNano())
+
+	return n, ok
+}
+
+func (m *levelMeterStreamer) Err() error {
+	return m.inner.Err()
 }

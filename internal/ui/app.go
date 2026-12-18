@@ -2,16 +2,19 @@ package ui
 
 import (
 	"fmt"
+	"image/color"
 	"math"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/widget"
 
@@ -20,32 +23,52 @@ import (
 )
 
 const (
-	prefKeyTheme   = "theme_mode"
-	prefKeyVolume  = "volume"
-	prefKeyLastDir = "last_dir"
-	prefKeyRepeat  = "repeat_mode"
-	prefKeyShuffle = "shuffle"
+	prefKeyLanguage           = "language"
+	prefKeyTheme              = "theme_mode"
+	prefKeyDynamicColors      = "dynamic_cover_colors"
+	prefKeyWindowBlur         = "window_blur_enabled"
+	prefKeyWindowTransparency = "window_transparency_pct"
+	prefKeySplitRatio         = "split_ratio"
+	prefKeyVolume             = "volume"
+	prefKeyLastDir            = "last_dir"
+	prefKeyRepeat             = "repeat_mode"
+	prefKeyShuffle            = "shuffle"
+
+	defaultSplitRatio         = 0.565
+	defaultWindowTransparency = 20.0
 )
 
-// App coordinates the Melos desktop window, audio engine, playlist queue, and live theme state.
+// App coordinates the borderless Melos window, audio engine, playlist queue,
+// draggable split layout, window blur/translucency, localization, and adaptive cover-color theming.
 type App struct {
 	fyneApp    fyne.App
 	win        fyne.Window
 	melosTheme *MelosTheme
+	lang       Language
 
 	engine *audio.Engine
 	queue  *playlist.Queue
+
+	// Window blur, translucency & borderless drag state
+	windowBlurEnabled  bool
+	windowTransparency float64 // percentage [0..50]
+	winEffects         windowEffectsManager
+	winDrag            windowDragController
+	settingsModal      *widget.PopUp
 
 	// Filtered view of queue indices
 	filteredIdx []int
 	searchQuery string
 
 	// Animation & lifecycle
-	eqPhase    float64
-	done       chan struct{}
-	closeOnce  sync.Once
-	metaJobs   chan *playlist.Track
-	settingsCh chan fyne.Settings
+	eqTime      float64
+	eqLevels    [3]float64
+	eqActive    atomic.Bool
+	mountedRows []*trackRow
+	done        chan struct{}
+	closeOnce   sync.Once
+	metaJobs    chan *playlist.Track
+	settingsCh  chan fyne.Settings
 
 	// Toast timer
 	toastGen uint64
@@ -53,31 +76,36 @@ type App struct {
 	// Split & player layouts
 	splitLayout  *splitPaneLayout
 	splitRoot    *fyne.Container
+	splitDivider *splitDivider
 	playerLayout *playerPaneLayout
 	playerPane   *fyne.Container
 
-	// Surfaces & dividers updated on live theme changes
-	toolbarBG      *canvas.Rectangle
-	toolbarDivider *canvas.Rectangle
-	listBG         *canvas.Rectangle
-	footerBG       *canvas.Rectangle
-	footerDivider  *canvas.Rectangle
-	vertDivider    *canvas.Rectangle
-	playerBackdrop *playerBackdrop
+	// Outer chromeless window hairline borders (hidden in fullscreen)
+	frameBorders [4]*canvas.Rectangle
+
+	// Surfaces & dividers updated on live theme/cover-color/blur changes
+	toolbarBackdrop *toolbarBackdrop
+	toolbarDivider  *canvas.Rectangle
+	listBG          *canvas.Rectangle
+	footerBG        *canvas.Rectangle
+	footerDivider   *canvas.Rectangle
+	playerBackdrop  *playerBackdrop
 
 	// Left pane widgets
-	closeSidebarBtn *iconButton
-	searchBox       *searchBox
-	repeatBtn       *iconButton
-	shuffleBtn      *iconButton
-	trackList       *widget.List
-	emptyStateLbl   *canvas.Text
-	emptyStateWrap  *fyne.Container
-	openFilesBtn    *footerButton
-	clearQueueBtn   *footerButton
+	closeWindowBtn *iconButton
+	searchBox      *searchBox
+	repeatBtn      *iconButton
+	shuffleBtn     *iconButton
+	trackList      *widget.List
+	emptyStateLbl  *canvas.Text
+	emptyStateWrap *fyne.Container
+	openFilesBtn   *footerButton
+	clearQueueBtn  *footerButton
+	footerInner    *fyne.Container
 
 	// Right pane widgets
 	showSidebarBtn *iconButton
+	settingsBtn    *iconButton
 	expandBtn      *iconButton
 	coverImg       *canvas.Image
 	titleTxt       *canvas.Text
@@ -91,13 +119,24 @@ type App struct {
 	toast          *volumeToast
 }
 
-// NewApp creates and configures the Melos UI application.
+// NewApp creates and configures the chromeless Melos desktop application.
 func NewApp(a fyne.App, initialPaths []string) *App {
-	savedTheme := ThemeMode(a.Preferences().StringWithFallback(prefKeyTheme, string(ThemeAuto)))
-	mt := NewMelosTheme(savedTheme)
+	prefs := a.Preferences()
+	savedTheme := ThemeMode(prefs.StringWithFallback(prefKeyTheme, string(ThemeAuto)))
+	dynColors := prefs.BoolWithFallback(prefKeyDynamicColors, true)
+
+	mt := NewMelosTheme(savedTheme, dynColors, color.NRGBA{}, false)
 	a.Settings().SetTheme(mt)
 
-	w := a.NewWindow("Melos")
+	// Create borderless (no OS titlebar) window via Fyne's desktop driver.
+	var w fyne.Window
+	if drv, ok := a.Driver().(desktop.Driver); ok {
+		w = drv.CreateSplashWindow()
+		w.SetTitle("Melos")
+		w.SetFixedSize(false)
+	} else {
+		w = a.NewWindow("Melos")
+	}
 	w.SetIcon(iconApp)
 	w.SetPadded(false)
 	w.Resize(fyne.NewSize(920, 636))
@@ -109,6 +148,7 @@ func NewApp(a fyne.App, initialPaths []string) *App {
 		melosTheme: mt,
 		engine:     audio.NewEngine(),
 		queue:      playlist.NewQueue(),
+		eqLevels:   [3]float64{0.24, 0.12, 0.19},
 		done:       make(chan struct{}),
 		metaJobs:   make(chan *playlist.Track, 512),
 		settingsCh: make(chan fyne.Settings, 4),
@@ -134,6 +174,8 @@ func (m *App) ShowAndRun() {
 
 func (m *App) restorePreferences() {
 	prefs := m.fyneApp.Preferences()
+	m.lang = NormalizeLanguage(prefs.String(prefKeyLanguage))
+
 	vol := prefs.FloatWithFallback(prefKeyVolume, 1.0)
 	m.engine.SetVolume(vol)
 
@@ -145,19 +187,30 @@ func (m *App) restorePreferences() {
 	if prefs.BoolWithFallback(prefKeyShuffle, false) {
 		m.queue.ToggleShuffle()
 	}
+
+	m.windowBlurEnabled = prefs.BoolWithFallback(prefKeyWindowBlur, false)
+	transp := prefs.FloatWithFallback(prefKeyWindowTransparency, defaultWindowTransparency)
+	if transp < 0 {
+		transp = 0
+	} else if transp > 50 {
+		transp = 50
+	}
+	m.windowTransparency = transp
 }
 
 func (m *App) buildUI() {
 	p := ActivePalette()
+	tr := m.tr()
 
 	// --- Left Pane: Toolbar ---
-	m.closeSidebarBtn = newIconButton(
+	// Top-left X closes the chromeless player window cleanly.
+	m.closeWindowBtn = newIconButton(
 		func(ic *IconSet) fyne.Resource { return ic.Close },
 		fyne.NewSize(30, 30), fyne.NewSize(16, 16),
-		func() { m.setSidebarVisible(false) },
+		func() { m.win.Close() },
 	)
 
-	m.searchBox = newSearchBox("Search titles in playlist", func(q string) {
+	m.searchBox = newSearchBox(tr.SearchPlaceholder, func(q string) {
 		m.searchQuery = q
 		m.refreshFilteredList()
 	})
@@ -175,11 +228,14 @@ func (m *App) buildUI() {
 	)
 
 	rightToolbarBtns := container.NewHBox(m.repeatBtn, m.shuffleBtn)
-	m.toolbarBG = canvas.NewRectangle(p.ToolbarBG)
-	toolbarInner := container.New(&toolbarLayout{}, m.closeSidebarBtn, m.searchBox, rightToolbarBtns)
+	m.toolbarBackdrop = newToolbarBackdrop(
+		func(ev *fyne.DragEvent) { m.handleWindowDrag(ev) },
+		func() { m.handleWindowDragEnd() },
+	)
+	toolbarInner := container.New(&toolbarLayout{}, m.closeWindowBtn, m.searchBox, rightToolbarBtns)
 	m.toolbarDivider = canvas.NewRectangle(p.Divider)
 	m.toolbarDivider.SetMinSize(fyne.NewSize(0, 1))
-	toolbar := container.NewBorder(nil, m.toolbarDivider, nil, nil, container.NewStack(m.toolbarBG, toolbarInner))
+	toolbar := container.NewBorder(nil, m.toolbarDivider, nil, nil, container.NewStack(m.toolbarBackdrop, toolbarInner))
 
 	// --- Left Pane: Track List ---
 	m.trackList = widget.NewList(
@@ -187,9 +243,16 @@ func (m *App) buildUI() {
 			return len(m.filteredIdx)
 		},
 		func() fyne.CanvasObject {
-			return newTrackRow(func(queueIdx int, pos fyne.Position) {
-				m.showTrackContextMenu(queueIdx, pos)
-			})
+			row := newTrackRow(
+				func(queueIdx int) {
+					m.handleTrackRowClicked(queueIdx)
+				},
+				func(queueIdx int, pos fyne.Position) {
+					m.showTrackContextMenu(queueIdx, pos)
+				},
+			)
+			m.mountedRows = append(m.mountedRows, row)
+			return row
 		},
 		func(id widget.ListItemID, obj fyne.CanvasObject) {
 			if id < 0 || id >= len(m.filteredIdx) {
@@ -202,10 +265,9 @@ func (m *App) buildUI() {
 			}
 			_, curIdx := m.queue.Current()
 			isActive := qIdx == curIdx
-			isPlaying := isActive && m.engine.IsPlaying()
 
 			row := obj.(*trackRow)
-			row.Update(qIdx, track.Title, track.Artist, track.ThumbImage, isActive, isPlaying, m.eqPhase)
+			row.Update(qIdx, track.Title, m.displayArtist(track.Artist), track.ThumbImage, isActive, m.currentEqLevels32())
 		},
 	)
 	m.trackList.HideSeparators = true
@@ -214,18 +276,12 @@ func (m *App) buildUI() {
 		if id < 0 || id >= len(m.filteredIdx) {
 			return
 		}
-		qIdx := m.filteredIdx[id]
-		_, curIdx := m.queue.Current()
-		if qIdx == curIdx && m.engine.HasTrack() {
-			m.togglePlayPause()
-			return
-		}
-		m.playIndex(qIdx)
+		m.handleTrackRowClicked(m.filteredIdx[id])
 	}
 
 	themedList := container.NewThemeOverride(m.trackList, &transparentListTheme{})
 	m.listBG = canvas.NewRectangle(p.ListBG)
-	m.emptyStateLbl = canvas.NewText("Drop audio files here or click Open Files...", p.TextMuted)
+	m.emptyStateLbl = canvas.NewText(tr.EmptyQueueHint, p.TextMuted)
 	m.emptyStateLbl.TextSize = 13.5
 	m.emptyStateLbl.Alignment = fyne.TextAlignCenter
 	m.emptyStateWrap = container.NewCenter(m.emptyStateLbl)
@@ -234,26 +290,23 @@ func (m *App) buildUI() {
 
 	// --- Left Pane: Footer ---
 	m.openFilesBtn = newFooterButton(
-		"Open Files...",
+		tr.OpenFiles,
 		func(ic *IconSet) fyne.Resource { return ic.Folder },
 		func() { m.showOpenFilesMenu() },
 	)
 	m.clearQueueBtn = newFooterButton(
-		"Clear Queue",
+		tr.ClearQueue,
 		func(ic *IconSet) fyne.Resource { return ic.Broom },
 		func() { m.clearQueue() },
 	)
 
 	m.footerBG = canvas.NewRectangle(p.ToolbarBG)
-	footerInner := container.New(&footerLayout{}, m.openFilesBtn, m.clearQueueBtn)
+	m.footerInner = container.New(&footerLayout{}, m.openFilesBtn, m.clearQueueBtn)
 	m.footerDivider = canvas.NewRectangle(p.Divider)
 	m.footerDivider.SetMinSize(fyne.NewSize(0, 1))
-	footer := container.NewBorder(m.footerDivider, nil, nil, nil, container.NewStack(m.footerBG, footerInner))
+	footer := container.NewBorder(m.footerDivider, nil, nil, nil, container.NewStack(m.footerBG, m.footerInner))
 
 	leftPane := container.NewBorder(toolbar, footer, nil, nil, listStack)
-
-	// --- Vertical Split Divider ---
-	m.vertDivider = canvas.NewRectangle(p.Divider)
 
 	// --- Right Pane: Now Playing ---
 	m.playerBackdrop = newPlayerBackdrop(
@@ -267,8 +320,15 @@ func (m *App) buildUI() {
 		func(absPos fyne.Position) {
 			m.showPlayerContextMenu(absPos)
 		},
+		func(ev *fyne.DragEvent) {
+			m.handleWindowDrag(ev)
+		},
+		func() {
+			m.handleWindowDragEnd()
+		},
 	)
 
+	// Only shown if user hides the playlist via context menu or shortcut L.
 	m.showSidebarBtn = newIconButton(
 		func(ic *IconSet) fyne.Resource { return ic.Sidebar },
 		fyne.NewSize(34, 34), fyne.NewSize(19, 19),
@@ -276,6 +336,14 @@ func (m *App) buildUI() {
 	)
 	m.showSidebarBtn.Hide()
 
+	// Top-right settings gear opens Melos Settings dialog.
+	m.settingsBtn = newIconButton(
+		func(ic *IconSet) fyne.Resource { return ic.Settings },
+		fyne.NewSize(34, 34), fyne.NewSize(19, 19),
+		func() { m.showSettingsDialog() },
+	)
+
+	// Top-right expand button toggles window fullscreen.
 	m.expandBtn = newIconButton(
 		func(ic *IconSet) fyne.Resource { return ic.Expand },
 		fyne.NewSize(34, 34), fyne.NewSize(18, 18),
@@ -291,7 +359,7 @@ func (m *App) buildUI() {
 	m.titleTxt.TextSize = 18.5
 	m.titleTxt.Alignment = fyne.TextAlignCenter
 
-	m.artistTxt = canvas.NewText("Open audio files to start listening", p.TextSecondary)
+	m.artistTxt = canvas.NewText(tr.IdleSubtitle, p.TextSecondary)
 	m.artistTxt.TextSize = 13.5
 	m.artistTxt.Alignment = fyne.TextAlignCenter
 
@@ -346,12 +414,13 @@ func (m *App) buildUI() {
 		titleObj:  m.titleTxt,
 		artistObj: m.artistTxt,
 		fullTitle: "Melos",
-		fullArt:   "Open audio files to start listening",
+		fullArt:   tr.IdleSubtitle,
 	}
 
 	m.playerPane = container.New(m.playerLayout,
 		m.playerBackdrop,
 		m.showSidebarBtn,
+		m.settingsBtn,
 		m.expandBtn,
 		m.coverImg,
 		m.titleTxt,
@@ -365,11 +434,52 @@ func (m *App) buildUI() {
 		m.toast,
 	)
 
-	// --- Root Split Container ---
-	m.splitLayout = &splitPaneLayout{showLeft: true}
-	m.splitRoot = container.New(m.splitLayout, leftPane, m.vertDivider, m.playerPane)
+	// --- Adjustable Draggable Split Container ---
+	savedRatio := float32(m.fyneApp.Preferences().FloatWithFallback(prefKeySplitRatio, defaultSplitRatio))
+	if savedRatio < 0.25 || savedRatio > 0.78 {
+		savedRatio = defaultSplitRatio
+	}
+	m.splitLayout = &splitPaneLayout{
+		showLeft: true,
+		ratio:    savedRatio,
+	}
 
-	m.win.SetContent(m.splitRoot)
+	m.splitDivider = newSplitDivider(
+		func(dx float32) {
+			m.splitLayout.AdjustByDelta(dx)
+			m.splitRoot.Refresh()
+		},
+		func() {
+			m.fyneApp.Preferences().SetFloat(prefKeySplitRatio, float64(m.splitLayout.ratio))
+		},
+		func() {
+			m.splitLayout.ratio = defaultSplitRatio
+			m.fyneApp.Preferences().SetFloat(prefKeySplitRatio, defaultSplitRatio)
+			m.splitRoot.Refresh()
+		},
+	)
+
+	m.splitRoot = container.New(m.splitLayout, leftPane, m.playerPane, m.splitDivider)
+
+	// Crisp 1px outer frame around the borderless window (hidden in fullscreen)
+	for i := range m.frameBorders {
+		b := canvas.NewRectangle(p.Divider)
+		if i < 2 {
+			b.SetMinSize(fyne.NewSize(0, 1))
+		} else {
+			b.SetMinSize(fyne.NewSize(1, 0))
+		}
+		m.frameBorders[i] = b
+	}
+	framedRoot := container.NewBorder(
+		m.frameBorders[0],
+		m.frameBorders[1],
+		m.frameBorders[2],
+		m.frameBorders[3],
+		m.splitRoot,
+	)
+
+	m.win.SetContent(framedRoot)
 	m.updateEmptyState()
 }
 
@@ -442,10 +552,10 @@ func (m *App) wireEvents() {
 		case fyne.KeyM:
 			muted := m.engine.ToggleMute()
 			if muted {
-				m.showToast("Muted")
+				m.showToast(m.tr().ToastMuted)
 			} else {
 				vol, _ := m.engine.Volume()
-				m.showToast(fmt.Sprintf("Volume %d%%", int(math.Round(vol*100))))
+				m.showToast(fmt.Sprintf(m.tr().ToastVolumeFmt, int(math.Round(vol*100))))
 			}
 		case fyne.KeyR:
 			m.cycleRepeat()
@@ -453,10 +563,21 @@ func (m *App) wireEvents() {
 			m.toggleShuffle()
 		case fyne.KeyT:
 			m.cycleThemeMode()
+		case fyne.KeyC:
+			m.toggleDynamicColors()
+		case fyne.KeyB:
+			m.toggleWindowBlur()
+		case fyne.KeyL:
+			m.setSidebarVisible(!m.splitLayout.showLeft)
+		case fyne.KeyComma:
+			m.showSettingsDialog()
 		case fyne.KeyF, fyne.KeyF11:
 			m.toggleFullscreen()
 		case fyne.KeyEscape:
-			if m.win.FullScreen() {
+			if m.settingsModal != nil {
+				m.settingsModal.Hide()
+				m.settingsModal = nil
+			} else if m.win.FullScreen() {
 				m.toggleFullscreen()
 			}
 		}
@@ -471,22 +592,48 @@ func (m *App) wireEvents() {
 }
 
 func (m *App) startBackgroundWorkers() {
-	// Smooth progress & equalizer animation loop (100ms)
+	// 60 FPS lock-free equalizer & throttled playback clock loop with frame backpressure
 	go func() {
-		ticker := time.NewTicker(100 * time.Millisecond)
+		ticker := time.NewTicker(16 * time.Millisecond)
 		defer ticker.Stop()
+
+		var uiPending atomic.Bool
+		lastTick := time.Now()
+		clockDiv := 0
+
 		for {
 			select {
 			case <-m.done:
 				return
-			case <-ticker.C:
-				if !m.engine.IsPlaying() {
+			case now := <-ticker.C:
+				dt := now.Sub(lastTick).Seconds()
+				lastTick = now
+				if dt < 0.004 {
+					dt = 0.004
+				} else if dt > 0.05 {
+					dt = 0.05
+				}
+
+				playing := m.engine.IsPlaying()
+				if playing {
+					m.eqActive.Store(true)
+				} else if !m.eqActive.Load() {
+					continue // completely idle when paused & bars have settled
+				}
+
+				clockDiv++
+				updateClock := playing && (clockDiv%5 == 0)
+
+				// Never queue more than one UI frame at a time to guarantee zero input lag
+				if !uiPending.CompareAndSwap(false, true) {
 					continue
 				}
 				fyne.Do(func() {
-					m.eqPhase += 0.28
-					m.updatePlaybackClock()
-					m.refreshActiveVisibleRow()
+					defer uiPending.Store(false)
+					m.stepEqualizerFrame(dt, playing)
+					if updateClock {
+						m.updatePlaybackClock()
+					}
 				})
 			}
 		}
@@ -506,6 +653,33 @@ func (m *App) startBackgroundWorkers() {
 			}
 		}
 	}()
+
+	// Apply saved OS window blur & transparency as soon as Fyne creates the underlying GLFW window
+	go func() {
+		ticker := time.NewTicker(40 * time.Millisecond)
+		defer ticker.Stop()
+		for attempt := 0; attempt < 50; attempt++ {
+			select {
+			case <-m.done:
+				return
+			case <-ticker.C:
+				var ready atomic.Bool
+				doneCh := make(chan struct{})
+				fyne.Do(func() {
+					ready.Store(m.syncWindowEffects(true))
+					close(doneCh)
+				})
+				select {
+				case <-doneCh:
+				case <-m.done:
+					return
+				}
+				if ready.Load() {
+					return
+				}
+			}
+		}
+	}()
 }
 
 func (m *App) enrichTrack(track *playlist.Track) {
@@ -513,7 +687,7 @@ func (m *App) enrichTrack(track *playlist.Track) {
 		return
 	}
 	meta := audio.ReadMetadata(track.Path)
-	thumb, cover := PrepareArtworkCached(meta.CoverHash, meta.Cover)
+	thumb, cover, accent, hasAccent := PrepareArtworkCached(meta.CoverHash, meta.Cover)
 	updated := m.queue.UpdateTrackMetadata(
 		track.ID,
 		meta.Title,
@@ -522,6 +696,8 @@ func (m *App) enrichTrack(track *playlist.Track) {
 		meta.Duration,
 		thumb,
 		cover,
+		accent,
+		hasAccent,
 	)
 	if !updated {
 		return
@@ -539,24 +715,73 @@ func (m *App) enrichTrack(track *playlist.Track) {
 	})
 }
 
-// --- Theme Management ---
+// --- Theme & Adaptive Cover Color Management ---
 
-func (m *App) setThemeMode(mode ThemeMode, notify bool) {
-	mt := NewMelosTheme(mode)
+func (m *App) rebuildTheme(mode ThemeMode, dynEnabled bool, coverAccent color.NRGBA, hasCoverAccent bool) {
+	perPixel, surfAlpha := m.melosTheme.SurfaceAlpha()
+	mt := NewMelosTheme(mode, dynEnabled, coverAccent, hasCoverAccent)
+	mt.SetSurfaceAlpha(perPixel, surfAlpha)
 	m.melosTheme = mt
-	m.fyneApp.Preferences().SetString(prefKeyTheme, string(mode))
-	// Passing a fresh theme instance guarantees Fyne refreshes all native widgets & dialogs immediately.
 	m.fyneApp.Settings().SetTheme(mt)
 	m.applyThemeVisuals()
+}
+
+func (m *App) tr() Translations {
+	return TranslationsFor(m.lang)
+}
+
+func (m *App) displayArtist(artist string) string {
+	if artist == "" || artist == "Unknown Artist" {
+		return m.tr().UnknownArtist
+	}
+	return artist
+}
+
+func (m *App) setLanguage(lang Language) {
+	lang = NormalizeLanguage(string(lang))
+	if m.lang == lang {
+		return
+	}
+	m.lang = lang
+	m.fyneApp.Preferences().SetString(prefKeyLanguage, string(lang))
+	m.applyLanguageVisuals()
+}
+
+func (m *App) applyLanguageVisuals() {
+	tr := m.tr()
+	m.searchBox.SetPlaceHolder(tr.SearchPlaceholder)
+	m.openFilesBtn.SetLabel(tr.OpenFiles)
+	m.clearQueueBtn.SetLabel(tr.ClearQueue)
+	if m.footerInner != nil {
+		m.footerInner.Refresh()
+	}
+
+	m.updateEmptyState()
+
+	if cur, _ := m.queue.Current(); cur != nil {
+		m.playerLayout.fullArt = m.displayArtist(cur.Artist)
+	} else {
+		m.playerLayout.fullArt = tr.IdleSubtitle
+	}
+	m.playerPane.Refresh()
+	m.trackList.Refresh()
+}
+
+func (m *App) setThemeMode(mode ThemeMode, notify bool) {
+	acc, hasAcc := m.melosTheme.CoverAccent()
+	dyn := m.melosTheme.DynamicColorsEnabled()
+	m.fyneApp.Preferences().SetString(prefKeyTheme, string(mode))
+	m.rebuildTheme(mode, dyn, acc, hasAcc)
 
 	if notify {
+		tr := m.tr()
 		switch mode {
 		case ThemeLight:
-			m.showToast("Theme: Light")
+			m.showToast(tr.ToastThemeLight)
 		case ThemeDark:
-			m.showToast("Theme: Dark")
+			m.showToast(tr.ToastThemeDark)
 		default:
-			m.showToast("Theme: System")
+			m.showToast(tr.ToastThemeSystem)
 		}
 	}
 }
@@ -572,11 +797,35 @@ func (m *App) cycleThemeMode() {
 	}
 }
 
-func (m *App) applyThemeVisuals() {
+func (m *App) toggleDynamicColors() {
+	next := !m.melosTheme.DynamicColorsEnabled()
+	m.fyneApp.Preferences().SetBool(prefKeyDynamicColors, next)
+	acc, hasAcc := m.melosTheme.CoverAccent()
+	m.rebuildTheme(m.melosTheme.Mode(), next, acc, hasAcc)
+	if next {
+		m.showToast(m.tr().ToastCoverColorsOn)
+	} else {
+		m.showToast(m.tr().ToastCoverColorsOff)
+	}
+}
+
+func (m *App) setCoverAccent(accent color.NRGBA, hasAccent bool) {
+	curAcc, curHas := m.melosTheme.CoverAccent()
+	if curHas == hasAccent && (!hasAccent || curAcc == accent) {
+		return
+	}
+	m.rebuildTheme(m.melosTheme.Mode(), m.melosTheme.DynamicColorsEnabled(), accent, hasAccent)
+}
+
+func (m *App) refreshSurfaceVisuals() {
 	p := ActivePalette()
 
-	m.toolbarBG.FillColor = p.ToolbarBG
-	m.toolbarBG.Refresh()
+	for _, b := range m.frameBorders {
+		b.FillColor = p.Divider
+		b.Refresh()
+	}
+
+	m.toolbarBackdrop.Refresh()
 	m.toolbarDivider.FillColor = p.Divider
 	m.toolbarDivider.Refresh()
 	m.listBG.FillColor = p.ListBG
@@ -585,8 +834,20 @@ func (m *App) applyThemeVisuals() {
 	m.footerBG.Refresh()
 	m.footerDivider.FillColor = p.Divider
 	m.footerDivider.Refresh()
-	m.vertDivider.FillColor = p.Divider
-	m.vertDivider.Refresh()
+
+	m.splitDivider.Refresh()
+	m.playerBackdrop.Refresh()
+	m.searchBox.Refresh()
+	m.seekBar.Refresh()
+	m.trackList.Refresh()
+
+	if c := m.win.Canvas(); c != nil && c.Content() != nil {
+		c.Refresh(c.Content())
+	}
+}
+
+func (m *App) applyThemeVisuals() {
+	p := ActivePalette()
 
 	m.emptyStateLbl.Color = p.TextMuted
 	m.emptyStateLbl.Refresh()
@@ -600,31 +861,88 @@ func (m *App) applyThemeVisuals() {
 	m.durationTxt.Color = p.TextPrimary
 	m.durationTxt.Refresh()
 
-	m.playerBackdrop.Refresh()
-	m.closeSidebarBtn.Refresh()
-	m.searchBox.Refresh()
+	m.closeWindowBtn.Refresh()
 	m.repeatBtn.Refresh()
 	m.shuffleBtn.Refresh()
 	m.openFilesBtn.Refresh()
 	m.clearQueueBtn.Refresh()
 	m.showSidebarBtn.Refresh()
+	m.settingsBtn.Refresh()
 	m.expandBtn.Refresh()
-	m.seekBar.Refresh()
 	m.prevBtn.Refresh()
 	m.playPauseBtn.Refresh()
 	m.nextBtn.Refresh()
 	m.toast.Refresh()
-	m.trackList.Refresh()
+
+	m.refreshSurfaceVisuals()
+	m.syncWindowEffects(false)
+}
+
+func (m *App) syncWindowEffects(force bool) bool {
+	ready, perPixel, surfAlpha := m.winEffects.Apply(
+		m.win,
+		m.windowBlurEnabled,
+		m.windowTransparency,
+		ActivePalette().IsDark,
+		force,
+	)
+	if ready && m.melosTheme.SetSurfaceAlpha(perPixel, surfAlpha) {
+		m.refreshSurfaceVisuals()
+	}
+	return ready
+}
+
+func (m *App) setWindowBlurEnabled(enabled bool, notify bool) {
+	m.windowBlurEnabled = enabled
+	m.fyneApp.Preferences().SetBool(prefKeyWindowBlur, enabled)
+	if enabled && m.windowTransparency < 5 {
+		m.windowTransparency = defaultWindowTransparency
+		m.fyneApp.Preferences().SetFloat(prefKeyWindowTransparency, m.windowTransparency)
+	}
+	m.syncWindowEffects(true)
+
+	if notify {
+		tr := m.tr()
+		if enabled {
+			m.showToast(fmt.Sprintf(tr.ToastWindowBlurOnFmt, int(math.Round(m.windowTransparency))))
+		} else {
+			m.showToast(tr.ToastWindowBlurOff)
+		}
+	}
+}
+
+func (m *App) setWindowTransparency(pct float64) {
+	if pct < 0 {
+		pct = 0
+	} else if pct > 50 {
+		pct = 50
+	}
+	m.windowTransparency = pct
+	m.fyneApp.Preferences().SetFloat(prefKeyWindowTransparency, pct)
+	m.syncWindowEffects(false)
+}
+
+func (m *App) toggleWindowBlur() {
+	m.setWindowBlurEnabled(!m.windowBlurEnabled, true)
+}
+
+func (m *App) handleWindowDrag(ev *fyne.DragEvent) {
+	m.winDrag.Dragged(m.win, ev, m.windowBlurEnabled, ActivePalette().IsDark)
+}
+
+func (m *App) handleWindowDragEnd() {
+	m.winDrag.DragEnd(m.windowBlurEnabled, ActivePalette().IsDark)
 }
 
 // --- Menus & File Dialogs ---
 
 func (m *App) showOpenFilesMenu() {
+	tr := m.tr()
 	menu := fyne.NewMenu("",
-		fyne.NewMenuItem("Add Audio File...", func() {
+		fyne.NewMenuItem(tr.AddAudioFile, func() {
 			m.openSingleFileDialog()
 		}),
-		fyne.NewMenuItem("Add Folder...", func() {
+		fyne.NewMenuItem(tr.AddFolder, func() {
 			m.openFolderDialog()
 		}),
 		fyne.NewMenuItemSeparator(),
@@ -642,39 +960,57 @@ func (m *App) showOpenFilesMenu() {
 }
 
 func (m *App) showPlayerContextMenu(absPos fyne.Position) {
-	sidebarLabel := "Hide Playlist"
+	tr := m.tr()
+	sidebarLabel := tr.HidePlaylist
 	if !m.splitLayout.showLeft {
-		sidebarLabel = "Show Playlist"
+		sidebarLabel = tr.ShowPlaylist
 	}
-	fsLabel := "Enter Fullscreen"
+	fsLabel := tr.EnterFullscreen
 	if m.win.FullScreen() {
-		fsLabel = "Exit Fullscreen"
+		fsLabel = tr.ExitFullscreen
 	}
 
 	menu := fyne.NewMenu("",
-		fyne.NewMenuItem("Add Audio File...", func() { m.openSingleFileDialog() }),
-		fyne.NewMenuItem("Add Folder...", func() { m.openFolderDialog() }),
+		fyne.NewMenuItem(tr.AddAudioFile, func() { m.openSingleFileDialog() }),
+		fyne.NewMenuItem(tr.AddFolder, func() { m.openFolderDialog() }),
 		fyne.NewMenuItemSeparator(),
 		m.buildThemeSubmenuItem(),
 		fyne.NewMenuItemSeparator(),
+		fyne.NewMenuItem(tr.SettingsMenu, func() { m.showSettingsDialog() }),
 		fyne.NewMenuItem(sidebarLabel, func() { m.setSidebarVisible(!m.splitLayout.showLeft) }),
 		fyne.NewMenuItem(fsLabel, func() { m.toggleFullscreen() }),
+		fyne.NewMenuItemSeparator(),
+		fyne.NewMenuItem(tr.QuitMelos, func() { m.win.Close() }),
 	)
 	pop := widget.NewPopUpMenu(menu, m.win.Canvas())
 	pop.ShowAtPosition(absPos)
 }
 
 func (m *App) buildThemeSubmenuItem() *fyne.MenuItem {
+	tr := m.tr()
 	cur := m.melosTheme.Mode()
-	itemAuto := fyne.NewMenuItem("System", func() { m.setThemeMode(ThemeAuto, true) })
+	itemAuto := fyne.NewMenuItem(tr.ThemeSystem, func() { m.setThemeMode(ThemeAuto, true) })
 	itemAuto.Checked = cur == ThemeAuto
-	itemLight := fyne.NewMenuItem("Light", func() { m.setThemeMode(ThemeLight, true) })
+	itemLight := fyne.NewMenuItem(tr.ThemeLight, func() { m.setThemeMode(ThemeLight, true) })
 	itemLight.Checked = cur == ThemeLight
-	itemDark := fyne.NewMenuItem("Dark", func() { m.setThemeMode(ThemeDark, true) })
+	itemDark := fyne.NewMenuItem(tr.ThemeDark, func() { m.setThemeMode(ThemeDark, true) })
 	itemDark.Checked = cur == ThemeDark
 
-	parent := fyne.NewMenuItem("Appearance", nil)
-	parent.ChildMenu = fyne.NewMenu("", itemAuto, itemLight, itemDark)
+	itemDynamic := fyne.NewMenuItem(tr.MatchCoverColorsMenu, func() { m.toggleDynamicColors() })
+	itemDynamic.Checked = m.melosTheme.DynamicColorsEnabled()
+
+	itemBlur := fyne.NewMenuItem(tr.WindowBlurMenu, func() { m.toggleWindowBlur() })
+	itemBlur.Checked = m.windowBlurEnabled
+
+	parent := fyne.NewMenuItem(tr.Appearance, nil)
+	parent.ChildMenu = fyne.NewMenu("",
+		itemAuto,
+		itemLight,
+		itemDark,
+		fyne.NewMenuItemSeparator(),
+		itemDynamic,
+		itemBlur,
+	)
 	return parent
 }
 
@@ -742,7 +1078,7 @@ func (m *App) applyLastDir(fd *dialog.FileDialog) {
 func (m *App) addInputs(inputs []string) {
 	paths := playlist.CollectAudioPaths(inputs)
 	if len(paths) == 0 {
-		m.showToast("No supported audio files found")
+		m.showToast(m.tr().ToastNoSupportedFiles)
 		return
 	}
 
@@ -774,11 +1110,12 @@ func (m *App) addInputs(inputs []string) {
 }
 
 func (m *App) showTrackContextMenu(queueIdx int, absPos fyne.Position) {
+	tr := m.tr()
 	menu := fyne.NewMenu("",
-		fyne.NewMenuItem("Play Track", func() {
+		fyne.NewMenuItem(tr.PlayTrack, func() {
 			m.playIndex(queueIdx)
 		}),
-		fyne.NewMenuItem("Remove from Queue", func() {
+		fyne.NewMenuItem(tr.RemoveFromQueue, func() {
 			m.removeTrackAt(queueIdx)
 		}),
 	)
@@ -868,6 +1205,15 @@ func (m *App) playIndex(queueIdx int) {
 	}
 }
 
+func (m *App) handleTrackRowClicked(queueIdx int) {
+	_, curIdx := m.queue.Current()
+	if queueIdx == curIdx && m.engine.HasTrack() {
+		m.togglePlayPause()
+		return
+	}
+	m.playIndex(queueIdx)
+}
+
 func (m *App) togglePlayPause() {
 	if !m.engine.HasTrack() {
 		if m.queue.Len() > 0 {
@@ -882,7 +1228,7 @@ func (m *App) togglePlayPause() {
 
 	playing := m.engine.TogglePlayPause()
 	m.setPlayingIcon(playing)
-	m.refreshActiveVisibleRow()
+	m.eqActive.Store(true)
 }
 
 func (m *App) nextTrack(auto bool) {
@@ -920,20 +1266,21 @@ func (m *App) adjustVolume(delta float64) {
 	vol = clamp01(vol + delta)
 	m.engine.SetVolume(vol)
 	m.fyneApp.Preferences().SetFloat(prefKeyVolume, vol)
-	m.showToast(fmt.Sprintf("Volume %d%%", int(math.Round(vol*100))))
+	m.showToast(fmt.Sprintf(m.tr().ToastVolumeFmt, int(math.Round(vol*100))))
 }
 
 func (m *App) cycleRepeat() {
 	mode := m.queue.CycleRepeat()
 	m.fyneApp.Preferences().SetInt(prefKeyRepeat, int(mode))
 	m.repeatBtn.SetIconGetter(m.repeatIconGetter(mode))
+	tr := m.tr()
 	switch mode {
 	case playlist.RepeatOff:
-		m.showToast("Repeat: Off")
+		m.showToast(tr.ToastRepeatOff)
 	case playlist.RepeatAll:
-		m.showToast("Repeat: All")
+		m.showToast(tr.ToastRepeatAll)
 	case playlist.RepeatOne:
-		m.showToast("Repeat: One")
+		m.showToast(tr.ToastRepeatOne)
 	}
 }
 
@@ -942,9 +1289,9 @@ func (m *App) toggleShuffle() {
 	m.fyneApp.Preferences().SetBool(prefKeyShuffle, on)
 	m.shuffleBtn.SetIconGetter(m.shuffleIconGetter(on))
 	if on {
-		m.showToast("Shuffle: On")
+		m.showToast(m.tr().ToastShuffleOn)
 	} else {
-		m.showToast("Shuffle: Off")
+		m.showToast(m.tr().ToastShuffleOff)
 	}
 }
 
@@ -992,7 +1339,7 @@ func (m *App) applyNowPlayingTrack(track *playlist.Track) {
 	}
 
 	m.playerLayout.fullTitle = track.Title
-	m.playerLayout.fullArt = track.Artist
+	m.playerLayout.fullArt = m.displayArtist(track.Artist)
 	m.playerPane.Refresh()
 
 	if dur := m.engine.Duration(); dur > 0 {
@@ -1003,6 +1350,7 @@ func (m *App) applyNowPlayingTrack(track *playlist.Track) {
 		m.durationTxt.Refresh()
 	}
 
+	m.setCoverAccent(track.AccentColor, track.HasAccent)
 	m.win.SetTitle(fmt.Sprintf("%s — Melos", track.Title))
 }
 
@@ -1012,7 +1360,7 @@ func (m *App) resetNowPlaying() {
 	m.coverImg.Refresh()
 
 	m.playerLayout.fullTitle = "Melos"
-	m.playerLayout.fullArt = "Open audio files to start listening"
+	m.playerLayout.fullArt = m.tr().IdleSubtitle
 	m.playerPane.Refresh()
 
 	m.elapsedTxt.Text = "00:00"
@@ -1023,6 +1371,7 @@ func (m *App) resetNowPlaying() {
 	m.seekBar.SetEnabled(false)
 	m.seekBar.SetProgress(0)
 	m.setPlayingIcon(false)
+	m.setCoverAccent(color.NRGBA{}, false)
 	m.win.SetTitle("Melos")
 }
 
@@ -1035,11 +1384,82 @@ func (m *App) updatePlaybackClock() {
 	if pos > dur {
 		pos = dur
 	}
-	m.elapsedTxt.Text = formatDuration(pos)
-	m.elapsedTxt.Refresh()
-	m.durationTxt.Text = formatDuration(dur)
-	m.durationTxt.Refresh()
+	if el := formatDuration(pos); m.elapsedTxt.Text != el {
+		m.elapsedTxt.Text = el
+		m.elapsedTxt.Refresh()
+	}
+	if du := formatDuration(dur); m.durationTxt.Text != du {
+		m.durationTxt.Text = du
+		m.durationTxt.Refresh()
+	}
 	m.seekBar.SetProgress(float64(pos) / float64(dur))
+}
+
+func (m *App) currentEqLevels32() [3]float32 {
+	return [3]float32{
+		float32(m.eqLevels[0]),
+		float32(m.eqLevels[1]),
+		float32(m.eqLevels[2]),
+	}
+}
+
+func (m *App) stepEqualizerFrame(dt float64, playing bool) {
+	var targets [3]float64
+	if playing {
+		m.eqTime += dt
+		t := m.eqTime
+		bLow, bMid, bHigh := m.engine.AudioBands()
+
+		// Multi-harmonic organic rhythm blended with real-time 3-band audio energy
+		w0 := 0.5 + 0.5*(0.62*math.Sin(t*8.6)+0.38*math.Sin(t*14.1+0.7))
+		w1 := 0.5 + 0.5*(0.58*math.Sin(t*11.4+1.8)+0.42*math.Sin(t*17.3+2.9))
+		w2 := 0.5 + 0.5*(0.62*math.Sin(t*9.8+3.5)+0.38*math.Sin(t*15.5+1.3))
+
+		energy := (bLow + bMid + bHigh) / 3.0
+		if energy > 0.015 {
+			targets[0] = clamp01(0.12 + bLow*0.64 + w0*(0.18+bMid*0.24))
+			targets[1] = clamp01(0.14 + bMid*0.66 + w1*(0.20+bLow*0.22))
+			targets[2] = clamp01(0.12 + bHigh*0.62 + w2*(0.20+bMid*0.24))
+		} else {
+			targets[0] = 0.16 + 0.16*w0
+			targets[1] = 0.14 + 0.18*w1
+			targets[2] = 0.15 + 0.16*w2
+		}
+
+		attack := 1.0 - math.Exp(-dt*32.0)
+		release := 1.0 - math.Exp(-dt*11.5)
+		for i := 0; i < 3; i++ {
+			if targets[i] > m.eqLevels[i] {
+				m.eqLevels[i] += (targets[i] - m.eqLevels[i]) * attack
+			} else {
+				m.eqLevels[i] += (targets[i] - m.eqLevels[i]) * release
+			}
+		}
+	} else {
+		// Smoothly settle to resting silhouette when paused
+		rest := [3]float64{0.24, 0.12, 0.19}
+		ease := 1.0 - math.Exp(-dt*15.0)
+		settled := true
+		for i := 0; i < 3; i++ {
+			diff := rest[i] - m.eqLevels[i]
+			if math.Abs(diff) > 0.004 {
+				m.eqLevels[i] += diff * ease
+				settled = false
+			} else {
+				m.eqLevels[i] = rest[i]
+			}
+		}
+		if settled {
+			m.eqActive.Store(false)
+		}
+	}
+
+	lv32 := m.currentEqLevels32()
+	for _, row := range m.mountedRows {
+		if row.active {
+			row.UpdateEqualizerOnly(lv32)
+		}
+	}
 }
 
 func (m *App) refreshFilteredList() {
@@ -1049,15 +1469,16 @@ func (m *App) refreshFilteredList() {
 }
 
 func (m *App) updateEmptyState() {
+	tr := m.tr()
 	empty := m.queue.Len() == 0
 	m.clearQueueBtn.SetDimmed(empty)
 
 	if empty {
-		m.emptyStateLbl.Text = "Drop audio files here or click Open Files..."
+		m.emptyStateLbl.Text = tr.EmptyQueueHint
 		m.emptyStateLbl.Refresh()
 		m.emptyStateWrap.Show()
 	} else if len(m.filteredIdx) == 0 {
-		m.emptyStateLbl.Text = "No matching tracks in playlist"
+		m.emptyStateLbl.Text = tr.NoMatchingTracks
 		m.emptyStateLbl.Refresh()
 		m.emptyStateWrap.Show()
 	} else {
@@ -1074,16 +1495,6 @@ func (m *App) visibleIndexForQueue(queueIdx int) int {
 	return -1
 }
 
-func (m *App) refreshActiveVisibleRow() {
-	_, curIdx := m.queue.Current()
-	if curIdx < 0 {
-		return
-	}
-	if visIdx := m.visibleIndexForQueue(curIdx); visIdx >= 0 {
-		m.trackList.RefreshItem(visIdx)
-	}
-}
-
 func (m *App) setSidebarVisible(visible bool) {
 	m.splitLayout.showLeft = visible
 	if visible {
@@ -1097,11 +1508,20 @@ func (m *App) setSidebarVisible(visible bool) {
 func (m *App) toggleFullscreen() {
 	next := !m.win.FullScreen()
 	m.win.SetFullScreen(next)
+	for _, b := range m.frameBorders {
+		if next {
+			b.Hide()
+		} else {
+			b.Show()
+		}
+	}
 	if next {
 		m.expandBtn.SetIconGetter(func(ic *IconSet) fyne.Resource { return ic.Collapse })
 	} else {
 		m.expandBtn.SetIconGetter(func(ic *IconSet) fyne.Resource { return ic.Expand })
 	}
+	m.winEffects.Invalidate()
+	m.syncWindowEffects(true)
 }
 
 func (m *App) showToast(msg string) {

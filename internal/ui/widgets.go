@@ -157,6 +157,14 @@ func (b *footerButton) SetDimmed(dimmed bool) {
 	b.Refresh()
 }
 
+func (b *footerButton) SetLabel(label string) {
+	if b.label == label {
+		return
+	}
+	b.label = label
+	b.Refresh()
+}
+
 func (b *footerButton) Tapped(_ *fyne.PointEvent) {
 	if b.onTapped != nil {
 		b.onTapped()
@@ -385,6 +393,10 @@ func (s *searchBox) SetText(text string) {
 	s.entry.SetText(text)
 }
 
+func (s *searchBox) SetPlaceHolder(text string) {
+	s.entry.SetPlaceHolder(text)
+}
+
 func (s *searchBox) CreateRenderer() fyne.WidgetRenderer {
 	searchImg := canvas.NewImageFromResource(ActiveIcons().Search)
 	searchImg.FillMode = canvas.ImageFillContain
@@ -498,7 +510,11 @@ func (s *seekBar) SetProgress(fraction float64) {
 	if s.dragging {
 		return
 	}
-	s.progress = clamp01(fraction)
+	next := clamp01(fraction)
+	if math.Abs(next-s.progress) < 0.0004 {
+		return
+	}
+	s.progress = next
 	s.Refresh()
 }
 
@@ -706,21 +722,33 @@ func (r *seekBarRenderer) Destroy()                     {}
 type equalizerIndicator struct {
 	widget.BaseWidget
 
-	active  bool
-	playing bool
-	phase   float64
+	active bool
+	levels [3]float32 // normalized [0.0, 1.0] per bar
 }
 
 func newEqualizerIndicator() *equalizerIndicator {
-	eq := &equalizerIndicator{}
+	eq := &equalizerIndicator{
+		levels: [3]float32{0.24, 0.12, 0.19},
+	}
 	eq.ExtendBaseWidget(eq)
 	return eq
 }
 
-func (e *equalizerIndicator) SetState(active, playing bool, phase float64) {
+func (e *equalizerIndicator) SetActiveAndLevels(active bool, levels [3]float32) {
+	changed := e.active != active
+	if active {
+		for i := 0; i < 3; i++ {
+			if math.Abs(float64(e.levels[i]-levels[i])) > 0.003 {
+				changed = true
+				break
+			}
+		}
+	}
+	if !changed {
+		return
+	}
 	e.active = active
-	e.playing = playing
-	e.phase = phase
+	e.levels = levels
 	e.Refresh()
 }
 
@@ -732,7 +760,7 @@ func (e *equalizerIndicator) CreateRenderer() fyne.WidgetRenderer {
 		canvas.NewRectangle(p.Accent),
 	}
 	for _, b := range bars {
-		b.CornerRadius = 0.6
+		b.CornerRadius = 0.8
 	}
 	return &equalizerRenderer{
 		eq:      e,
@@ -748,7 +776,7 @@ type equalizerRenderer struct {
 }
 
 func (r *equalizerRenderer) MinSize() fyne.Size {
-	return fyne.NewSize(18, 12)
+	return fyne.NewSize(18, 14)
 }
 
 func (r *equalizerRenderer) Layout(size fyne.Size) {
@@ -759,24 +787,24 @@ func (r *equalizerRenderer) Layout(size fyne.Size) {
 		return
 	}
 
-	const barW float32 = 4.6
-	const gap float32 = 1.8
-	maxH := size.Height
-
-	var heights [3]float32
-	if r.eq.playing {
-		p := r.eq.phase
-		heights[0] = 3.0 + float32((math.Sin(p*2.6)+1)*0.5)*(maxH-3.2)
-		heights[1] = 3.0 + float32((math.Sin(p*3.7+1.4)+1)*0.5)*(maxH-3.2)
-		heights[2] = 3.0 + float32((math.Sin(p*2.9+2.8)+1)*0.5)*(maxH-3.2)
-	} else {
-		heights = [3]float32{4.5, 2.8, 3.8}
+	const barW float32 = 4.5
+	const gap float32 = 1.9
+	const minH float32 = 2.6
+	spanH := size.Height - minH
+	if spanH < 2 {
+		spanH = 2
 	}
 
 	for i, b := range r.bars {
 		b.Show()
+		lv := r.eq.levels[i]
+		if lv < 0 {
+			lv = 0
+		} else if lv > 1 {
+			lv = 1
+		}
+		h := minH + lv*spanH
 		x := float32(i) * (barW + gap)
-		h := heights[i]
 		b.Resize(fyne.NewSize(barW, h))
 		b.Move(fyne.NewPos(x, size.Height-h))
 	}
@@ -785,7 +813,9 @@ func (r *equalizerRenderer) Layout(size fyne.Size) {
 func (r *equalizerRenderer) Refresh() {
 	p := ActivePalette()
 	for _, b := range r.bars {
-		b.FillColor = p.Accent
+		if b.FillColor != p.Accent {
+			b.FillColor = p.Accent
+		}
 	}
 	r.Layout(r.eq.Size())
 	for _, b := range r.bars {
@@ -806,25 +836,27 @@ type trackRow struct {
 	artist   string
 	thumb    image.Image
 	active   bool
-	playing  bool
 	hovered  bool
-	phase    float64
+	eq       *equalizerIndicator
 
+	onPrimaryTap   func(queueIdx int)
 	onSecondaryTap func(queueIdx int, pos fyne.Position)
 }
 
-func newTrackRow(onSecondaryTap func(queueIdx int, pos fyne.Position)) *trackRow {
+func newTrackRow(onPrimaryTap func(queueIdx int), onSecondaryTap func(queueIdx int, pos fyne.Position)) *trackRow {
 	thumb, _ := DefaultArtwork()
 	row := &trackRow{
 		queueIdx:       -1,
 		thumb:          thumb,
+		eq:             newEqualizerIndicator(),
+		onPrimaryTap:   onPrimaryTap,
 		onSecondaryTap: onSecondaryTap,
 	}
 	row.ExtendBaseWidget(row)
 	return row
 }
 
-func (r *trackRow) Update(queueIdx int, title, artist string, thumb image.Image, active, playing bool, phase float64) {
+func (r *trackRow) Update(queueIdx int, title, artist string, thumb image.Image, active bool, levels [3]float32) {
 	if r.queueIdx != queueIdx {
 		r.hovered = false
 	}
@@ -837,9 +869,20 @@ func (r *trackRow) Update(queueIdx int, title, artist string, thumb image.Image,
 		r.thumb, _ = DefaultArtwork()
 	}
 	r.active = active
-	r.playing = playing
-	r.phase = phase
+	r.eq.SetActiveAndLevels(active, levels)
 	r.Refresh()
+}
+
+func (r *trackRow) UpdateEqualizerOnly(levels [3]float32) {
+	if r.active {
+		r.eq.SetActiveAndLevels(true, levels)
+	}
+}
+
+func (r *trackRow) Tapped(_ *fyne.PointEvent) {
+	if r.onPrimaryTap != nil && r.queueIdx >= 0 {
+		r.onPrimaryTap(r.queueIdx)
+	}
 }
 
 func (r *trackRow) TappedSecondary(ev *fyne.PointEvent) {
@@ -878,16 +921,14 @@ func (r *trackRow) CreateRenderer() fyne.WidgetRenderer {
 	artistTxt := canvas.NewText("", p.TextSecondary)
 	artistTxt.TextSize = 12.5
 
-	eq := newEqualizerIndicator()
-
 	return &trackRowRenderer{
 		row:       r,
 		bg:        bg,
 		img:       img,
 		titleTxt:  titleTxt,
 		artistTxt: artistTxt,
-		eq:        eq,
-		objects:   []fyne.CanvasObject{bg, img, titleTxt, artistTxt, eq},
+		eq:        r.eq,
+		objects:   []fyne.CanvasObject{bg, img, titleTxt, artistTxt, r.eq},
 	}
 }
 
@@ -916,7 +957,7 @@ func (r *trackRowRenderer) Layout(size fyne.Size) {
 
 	eqSize := r.eq.MinSize()
 	r.eq.Resize(eqSize)
-	r.eq.Move(fyne.NewPos(size.Width-18-eqSize.Width, (size.Height-eqSize.Height)/2+2))
+	r.eq.Move(fyne.NewPos(size.Width-18-eqSize.Width, (size.Height-eqSize.Height)/2+1))
 
 	textX := padX + thumbDim + 12
 	rightInset := float32(16)
@@ -970,7 +1011,7 @@ func (r *trackRowRenderer) Refresh() {
 		r.img.Refresh()
 	}
 
-	r.eq.SetState(r.row.active, r.row.playing, r.row.phase)
+	r.eq.Refresh()
 	r.Layout(r.row.Size())
 
 	r.bg.Refresh()
@@ -981,18 +1022,27 @@ func (r *trackRowRenderer) Refresh() {
 func (r *trackRowRenderer) Objects() []fyne.CanvasObject { return r.objects }
 func (r *trackRowRenderer) Destroy()                     {}
 
-// --- PlayerBackdrop: clean right-pane background supporting wheel volume & right-click menu ---
+// --- PlayerBackdrop & ToolbarBackdrop: surfaces supporting wheel volume, context menu & borderless window drag ---
 
 type playerBackdrop struct {
 	widget.BaseWidget
 	onScroll       func(deltaY float32)
 	onSecondaryTap func(pos fyne.Position)
+	onDrag         func(ev *fyne.DragEvent)
+	onDragEnd      func()
 }
 
-func newPlayerBackdrop(onScroll func(float32), onSecondaryTap func(fyne.Position)) *playerBackdrop {
+func newPlayerBackdrop(
+	onScroll func(float32),
+	onSecondaryTap func(fyne.Position),
+	onDrag func(*fyne.DragEvent),
+	onDragEnd func(),
+) *playerBackdrop {
 	b := &playerBackdrop{
 		onScroll:       onScroll,
 		onSecondaryTap: onSecondaryTap,
+		onDrag:         onDrag,
+		onDragEnd:      onDragEnd,
 	}
 	b.ExtendBaseWidget(b)
 	return b
@@ -1007,6 +1057,18 @@ func (b *playerBackdrop) Scrolled(ev *fyne.ScrollEvent) {
 func (b *playerBackdrop) TappedSecondary(ev *fyne.PointEvent) {
 	if b.onSecondaryTap != nil {
 		b.onSecondaryTap(ev.AbsolutePosition)
+	}
+}
+
+func (b *playerBackdrop) Dragged(ev *fyne.DragEvent) {
+	if b.onDrag != nil {
+		b.onDrag(ev)
+	}
+}
+
+func (b *playerBackdrop) DragEnd() {
+	if b.onDragEnd != nil {
+		b.onDragEnd()
 	}
 }
 
@@ -1035,24 +1097,210 @@ func (r *playerBackdropRenderer) Refresh() {
 func (r *playerBackdropRenderer) Objects() []fyne.CanvasObject { return r.objects }
 func (r *playerBackdropRenderer) Destroy()                     {}
 
+type toolbarBackdrop struct {
+	widget.BaseWidget
+	onDrag    func(ev *fyne.DragEvent)
+	onDragEnd func()
+}
+
+func newToolbarBackdrop(onDrag func(*fyne.DragEvent), onDragEnd func()) *toolbarBackdrop {
+	b := &toolbarBackdrop{
+		onDrag:    onDrag,
+		onDragEnd: onDragEnd,
+	}
+	b.ExtendBaseWidget(b)
+	return b
+}
+
+func (b *toolbarBackdrop) Dragged(ev *fyne.DragEvent) {
+	if b.onDrag != nil {
+		b.onDrag(ev)
+	}
+}
+
+func (b *toolbarBackdrop) DragEnd() {
+	if b.onDragEnd != nil {
+		b.onDragEnd()
+	}
+}
+
+func (b *toolbarBackdrop) CreateRenderer() fyne.WidgetRenderer {
+	bg := canvas.NewRectangle(ActivePalette().ToolbarBG)
+	return &toolbarBackdropRenderer{
+		bg:      bg,
+		objects: []fyne.CanvasObject{bg},
+	}
+}
+
+type toolbarBackdropRenderer struct {
+	bg      *canvas.Rectangle
+	objects []fyne.CanvasObject
+}
+
+func (r *toolbarBackdropRenderer) MinSize() fyne.Size { return fyne.NewSize(0, 0) }
+func (r *toolbarBackdropRenderer) Layout(size fyne.Size) {
+	r.bg.Resize(size)
+	r.bg.Move(fyne.NewPos(0, 0))
+}
+func (r *toolbarBackdropRenderer) Refresh() {
+	r.bg.FillColor = ActivePalette().ToolbarBG
+	r.bg.Refresh()
+}
+func (r *toolbarBackdropRenderer) Objects() []fyne.CanvasObject { return r.objects }
+func (r *toolbarBackdropRenderer) Destroy()                     {}
+
+// --- SplitDivider: 1px hairline visually, 9px draggable resize handle ---
+
+type splitDivider struct {
+	widget.BaseWidget
+
+	hovered  bool
+	dragging bool
+
+	onDragDelta func(dx float32)
+	onDragEnd   func()
+	onDoubleTap func()
+}
+
+func newSplitDivider(onDragDelta func(float32), onDragEnd, onDoubleTap func()) *splitDivider {
+	d := &splitDivider{
+		onDragDelta: onDragDelta,
+		onDragEnd:   onDragEnd,
+		onDoubleTap: onDoubleTap,
+	}
+	d.ExtendBaseWidget(d)
+	return d
+}
+
+func (d *splitDivider) DoubleTapped(_ *fyne.PointEvent) {
+	if d.onDoubleTap != nil {
+		d.onDoubleTap()
+	}
+}
+
+func (d *splitDivider) Dragged(ev *fyne.DragEvent) {
+	d.dragging = true
+	if d.onDragDelta != nil && ev.Dragged.DX != 0 {
+		d.onDragDelta(ev.Dragged.DX)
+	}
+	d.Refresh()
+}
+
+func (d *splitDivider) DragEnd() {
+	d.dragging = false
+	d.Refresh()
+	if d.onDragEnd != nil {
+		d.onDragEnd()
+	}
+}
+
+func (d *splitDivider) MouseIn(_ *desktop.MouseEvent) {
+	d.hovered = true
+	d.Refresh()
+}
+
+func (d *splitDivider) MouseMoved(_ *desktop.MouseEvent) {}
+
+func (d *splitDivider) MouseOut() {
+	d.hovered = false
+	d.Refresh()
+}
+
+func (d *splitDivider) Cursor() desktop.Cursor {
+	return desktop.HResizeCursor
+}
+
+func (d *splitDivider) CreateRenderer() fyne.WidgetRenderer {
+	line := canvas.NewRectangle(ActivePalette().Divider)
+	return &splitDividerRenderer{
+		div:     d,
+		line:    line,
+		objects: []fyne.CanvasObject{line},
+	}
+}
+
+type splitDividerRenderer struct {
+	div     *splitDivider
+	line    *canvas.Rectangle
+	objects []fyne.CanvasObject
+}
+
+func (r *splitDividerRenderer) MinSize() fyne.Size {
+	return fyne.NewSize(9, 10)
+}
+
+func (r *splitDividerRenderer) Layout(size fyne.Size) {
+	lineW := float32(1)
+	if r.div.hovered || r.div.dragging {
+		lineW = 2
+	}
+	r.line.Resize(fyne.NewSize(lineW, size.Height))
+	r.line.Move(fyne.NewPos((size.Width-lineW)/2, 0))
+}
+
+func (r *splitDividerRenderer) Refresh() {
+	p := ActivePalette()
+	if r.div.dragging {
+		r.line.FillColor = p.Accent
+	} else if r.div.hovered {
+		r.line.FillColor = mixNRGBA(p.Divider, p.Accent, 0.55)
+	} else {
+		r.line.FillColor = p.Divider
+	}
+	r.Layout(r.div.Size())
+	r.line.Refresh()
+}
+
+func (r *splitDividerRenderer) Objects() []fyne.CanvasObject { return r.objects }
+func (r *splitDividerRenderer) Destroy()                     {}
+
 // --- Custom Layouts ---
 
 type splitPaneLayout struct {
 	showLeft bool
+	ratio    float32
+	lastW    float32
 }
 
 func (l *splitPaneLayout) MinSize(_ []fyne.CanvasObject) fyne.Size {
 	if !l.showLeft {
 		return fyne.NewSize(360, 480)
 	}
-	return fyne.NewSize(680, 500)
+	return fyne.NewSize(620, 480)
 }
 
+func (l *splitPaneLayout) ClampLeftWidth(totalW, leftW float32) float32 {
+	const minLeft float32 = 250
+	const minRight float32 = 290
+	maxLeft := totalW - minRight - 1
+	if maxLeft < minLeft {
+		return totalW * 0.5
+	}
+	if leftW < minLeft {
+		leftW = minLeft
+	}
+	if leftW > maxLeft {
+		leftW = maxLeft
+	}
+	return leftW
+}
+
+func (l *splitPaneLayout) AdjustByDelta(dx float32) {
+	if l.lastW <= 1 {
+		return
+	}
+	curLeft := l.ClampLeftWidth(l.lastW, l.lastW*l.ratio)
+	newLeft := l.ClampLeftWidth(l.lastW, curLeft+dx)
+	l.ratio = newLeft / l.lastW
+}
+
+// Objects order: [0: leftPane, 1: rightPane, 2: splitDivider (overlayed on seam)]
 func (l *splitPaneLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	if len(objects) < 3 {
 		return
 	}
-	left, div, right := objects[0], objects[1], objects[2]
+	left, right, div := objects[0], objects[1], objects[2]
+	l.lastW = size.Width
 
 	if !l.showLeft {
 		left.Hide()
@@ -1064,32 +1312,25 @@ func (l *splitPaneLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	}
 
 	left.Show()
-	div.Show()
 	right.Show()
+	div.Show()
 
-	leftW := size.Width * 0.565
-	if leftW < 300 {
-		leftW = 300
+	if l.ratio <= 0 || l.ratio >= 1 {
+		l.ratio = 0.565
 	}
-	if leftW > 580 && size.Width > 1040 {
-		leftW = 580
-	}
-	if leftW > size.Width-320 {
-		leftW = size.Width - 320
-	}
-	if leftW < 220 {
-		leftW = size.Width * 0.5
-	}
+	leftW := l.ClampLeftWidth(size.Width, size.Width*l.ratio)
 
-	const divW float32 = 1
+	const seamW float32 = 1
+	const hitW float32 = 9
+
 	left.Move(fyne.NewPos(0, 0))
 	left.Resize(fyne.NewSize(leftW, size.Height))
 
-	div.Move(fyne.NewPos(leftW, 0))
-	div.Resize(fyne.NewSize(divW, size.Height))
+	right.Move(fyne.NewPos(leftW+seamW, 0))
+	right.Resize(fyne.NewSize(size.Width-leftW-seamW, size.Height))
 
-	right.Move(fyne.NewPos(leftW+divW, 0))
-	right.Resize(fyne.NewSize(size.Width-leftW-divW, size.Height))
+	div.Move(fyne.NewPos(leftW-(hitW-seamW)/2, 0))
+	div.Resize(fyne.NewSize(hitW, size.Height))
 }
 
 type toolbarLayout struct{}
@@ -1170,22 +1411,23 @@ func (l *playerPaneLayout) MinSize(_ []fyne.CanvasObject) fyne.Size {
 }
 
 func (l *playerPaneLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	if len(objects) < 13 {
+	if len(objects) < 14 {
 		return
 	}
 	bg := objects[0]
 	sidebarBtn := objects[1]
-	expandBtn := objects[2]
-	coverImg := objects[3]
-	titleTxt := objects[4]
-	artistTxt := objects[5]
-	elapsedTxt := objects[6]
-	seek := objects[7]
-	durTxt := objects[8]
-	prevBtn := objects[9]
-	playBtn := objects[10]
-	nextBtn := objects[11]
-	toast := objects[12]
+	settingsBtn := objects[2]
+	expandBtn := objects[3]
+	coverImg := objects[4]
+	titleTxt := objects[5]
+	artistTxt := objects[6]
+	elapsedTxt := objects[7]
+	seek := objects[8]
+	durTxt := objects[9]
+	prevBtn := objects[10]
+	playBtn := objects[11]
+	nextBtn := objects[12]
+	toast := objects[13]
 
 	bg.Move(fyne.NewPos(0, 0))
 	bg.Resize(size)
@@ -1198,6 +1440,10 @@ func (l *playerPaneLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	exSize := expandBtn.MinSize()
 	expandBtn.Resize(exSize)
 	expandBtn.Move(fyne.NewPos(size.Width-topInset-exSize.Width, topInset))
+
+	setSize := settingsBtn.MinSize()
+	settingsBtn.Resize(setSize)
+	settingsBtn.Move(fyne.NewPos(size.Width-topInset-exSize.Width-4-setSize.Width, topInset))
 
 	topReserve := float32(44)
 	bottomReserve := float32(26)

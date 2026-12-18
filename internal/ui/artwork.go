@@ -8,8 +8,10 @@ import (
 )
 
 type cachedArtPair struct {
-	thumb image.Image
-	cover image.Image
+	thumb     image.Image
+	cover     image.Image
+	accent    color.NRGBA
+	hasAccent bool
 }
 
 var (
@@ -31,33 +33,39 @@ func DefaultArtwork() (thumb image.Image, cover image.Image) {
 	return defaultThumbImg, defaultCoverImg
 }
 
-// PrepareArtworkCached reuses processed album art across tracks that share the same cover hash.
-func PrepareArtworkCached(hash string, src image.Image) (thumb image.Image, cover image.Image) {
+// PrepareArtworkCached reuses processed album art and extracted accent color across tracks sharing a cover hash.
+func PrepareArtworkCached(hash string, src image.Image) (thumb image.Image, cover image.Image, accent color.NRGBA, hasAccent bool) {
 	if src == nil {
-		return DefaultArtwork()
+		t, c := DefaultArtwork()
+		return t, c, color.NRGBA{}, false
 	}
 	if hash != "" {
 		artCacheMu.RLock()
 		pair, ok := artCache[hash]
 		artCacheMu.RUnlock()
 		if ok {
-			return pair.thumb, pair.cover
+			return pair.thumb, pair.cover, pair.accent, pair.hasAccent
 		}
 	}
 
 	thumb = PrepareThumbnail(src)
 	cover = PrepareLargeCover(src)
+	accent, hasAccent = ExtractCoverAccent(src)
 
 	if hash != "" {
 		artCacheMu.Lock()
-		// Cap cache to avoid unbounded memory usage over very long sessions.
 		if len(artCache) >= 96 {
 			artCache = make(map[string]cachedArtPair)
 		}
-		artCache[hash] = cachedArtPair{thumb: thumb, cover: cover}
+		artCache[hash] = cachedArtPair{
+			thumb:     thumb,
+			cover:     cover,
+			accent:    accent,
+			hasAccent: hasAccent,
+		}
 		artCacheMu.Unlock()
 	}
-	return thumb, cover
+	return thumb, cover, accent, hasAccent
 }
 
 // ClearArtworkCache releases cached album thumbnails and covers.

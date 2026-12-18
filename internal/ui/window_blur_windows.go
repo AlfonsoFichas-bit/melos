@@ -16,10 +16,10 @@ var (
 	procGetCursorPos             = user32DLL.NewProc("GetCursorPos")
 	procGetWindowRect            = user32DLL.NewProc("GetWindowRect")
 
-	dwmapiDLL                      = syscall.NewLazyDLL("dwmapi.dll")
-	procDwmIsCompositionEnabled    = dwmapiDLL.NewProc("DwmIsCompositionEnabled")
-	procDwmEnableBlurBehindWindow  = dwmapiDLL.NewProc("DwmEnableBlurBehindWindow")
-	procDwmSetWindowAttribute      = dwmapiDLL.NewProc("DwmSetWindowAttribute")
+	dwmapiDLL                     = syscall.NewLazyDLL("dwmapi.dll")
+	procDwmIsCompositionEnabled   = dwmapiDLL.NewProc("DwmIsCompositionEnabled")
+	procDwmEnableBlurBehindWindow = dwmapiDLL.NewProc("DwmEnableBlurBehindWindow")
+	procDwmSetWindowAttribute     = dwmapiDLL.NewProc("DwmSetWindowAttribute")
 
 	gdi32DLL          = syscall.NewLazyDLL("gdi32.dll")
 	procCreateRectRgn = gdi32DLL.NewProc("CreateRectRgn")
@@ -43,13 +43,13 @@ const (
 
 	dwmwaUseImmersiveDarkMode uint32 = 20
 
-	swpNoSize         uintptr = 0x0001
-	swpNoMove         uintptr = 0x0002
-	swpNoZOrder       uintptr = 0x0004
-	swpNoActivate     uintptr = 0x0010
-	swpFrameChanged   uintptr = 0x0020
-	swpRefreshFlags   uintptr = swpNoMove | swpNoSize | swpNoZOrder | swpNoActivate | swpFrameChanged
-	swpDragMoveFlags  uintptr = swpNoSize | swpNoZOrder | swpNoActivate
+	swpNoSize        uintptr = 0x0001
+	swpNoMove        uintptr = 0x0002
+	swpNoZOrder      uintptr = 0x0004
+	swpNoActivate    uintptr = 0x0010
+	swpFrameChanged  uintptr = 0x0020
+	swpRefreshFlags  uintptr = swpNoMove | swpNoSize | swpNoZOrder | swpNoActivate | swpFrameChanged
+	swpDragMoveFlags uintptr = swpNoSize | swpNoZOrder | swpNoActivate
 )
 
 type win32AccentPolicy struct {
