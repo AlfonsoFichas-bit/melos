@@ -886,6 +886,9 @@ func (m *App) syncWindowEffects(force bool) bool {
 		ActivePalette().IsDark,
 		force,
 	)
+	if ready {
+		ensurePlatformWindowResize(m.win)
+	}
 	if ready && m.melosTheme.SetSurfaceAlpha(perPixel, surfAlpha) {
 		m.refreshSurfaceVisuals()
 	}
