@@ -1,0 +1,42 @@
+# --- Binarios compilados ---
+melos.exe
+melos
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# --- Salida de Go ---
+*.test
+*.out
+coverage.*
+*.prof
+
+# --- Binarios de depuración (Delve / VS Code / GoLand) ---
+__debug_bin*
+*.dbg
+
+# --- Ficheros temporales / de sistema ---
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.swp
+*~
+
+# --- IDE / Editores ---
+.idea/
+.vscode/
+*.code-workspace
+
+# --- Entorno local ---
+.env
+.env.local
+*.local
+
+# --- Go workspace (si se usa, normalmente local) ---
+go.work
+go.work.sum
+
+.agents/
