@@ -49,11 +49,12 @@ type App struct {
 	engine *audio.Engine
 	queue  *playlist.Queue
 
-	// Window blur, translucency & borderless drag state
+	// Window blur, translucency, borderless drag & 8-way resize state
 	windowBlurEnabled  bool
 	windowTransparency float64 // percentage [0..50]
 	winEffects         windowEffectsManager
 	winDrag            windowDragController
+	winResize          windowResizeController
 	settingsModal      *widget.PopUp
 
 	// Filtered view of queue indices
@@ -80,8 +81,11 @@ type App struct {
 	playerLayout *playerPaneLayout
 	playerPane   *fyne.Container
 
-	// Outer chromeless window hairline borders (hidden in fullscreen)
+	// Outer chromeless window hairline borders & 8-way resize grips (hidden in fullscreen)
 	frameBorders [4]*canvas.Rectangle
+	resizeLayout *windowResizeOverlayLayout
+	resizeGrips  [8]*windowResizeGrip
+	windowRoot   *fyne.Container
 
 	// Surfaces & dividers updated on live theme/cover-color/blur changes
 	toolbarBackdrop *toolbarBackdrop
@@ -479,7 +483,32 @@ func (m *App) buildUI() {
 		m.splitRoot,
 	)
 
-	m.win.SetContent(framedRoot)
+	// 8-direction outer resize handles for the borderless window (no OS titlebar required)
+	resizeDirs := [8]resizeDir{
+		resizeTop,
+		resizeBottom,
+		resizeLeft,
+		resizeRight,
+		resizeTopLeft,
+		resizeTopRight,
+		resizeBottomLeft,
+		resizeBottomRight,
+	}
+	overlayObjs := make([]fyne.CanvasObject, 0, 9)
+	overlayObjs = append(overlayObjs, framedRoot)
+	for i, dir := range resizeDirs {
+		g := newWindowResizeGrip(
+			dir,
+			func(d resizeDir, ev *fyne.DragEvent) { m.handleWindowResize(d, ev) },
+			func() { m.handleWindowResizeEnd() },
+		)
+		m.resizeGrips[i] = g
+		overlayObjs = append(overlayObjs, g)
+	}
+	m.resizeLayout = &windowResizeOverlayLayout{}
+	m.windowRoot = container.New(m.resizeLayout, overlayObjs...)
+
+	m.win.SetContent(m.windowRoot)
 	m.updateEmptyState()
 }
 
@@ -824,6 +853,11 @@ func (m *App) refreshSurfaceVisuals() {
 		b.FillColor = p.Divider
 		b.Refresh()
 	}
+	for _, g := range m.resizeGrips {
+		if g != nil {
+			g.Refresh()
+		}
+	}
 
 	m.toolbarBackdrop.Refresh()
 	m.toolbarDivider.FillColor = p.Divider
@@ -886,9 +920,6 @@ func (m *App) syncWindowEffects(force bool) bool {
 		ActivePalette().IsDark,
 		force,
 	)
-	if ready {
-		ensurePlatformWindowResize(m.win)
-	}
 	if ready && m.melosTheme.SetSurfaceAlpha(perPixel, surfAlpha) {
 		m.refreshSurfaceVisuals()
 	}
@@ -935,6 +966,18 @@ func (m *App) handleWindowDrag(ev *fyne.DragEvent) {
 
 func (m *App) handleWindowDragEnd() {
 	m.winDrag.DragEnd(m.windowBlurEnabled, ActivePalette().IsDark)
+}
+
+func (m *App) handleWindowResize(dir resizeDir, ev *fyne.DragEvent) {
+	minSz := m.splitLayout.MinSize(nil)
+	if m.windowRoot != nil {
+		minSz = m.windowRoot.MinSize()
+	}
+	m.winResize.Dragged(m.win, dir, ev, minSz, m.windowBlurEnabled, ActivePalette().IsDark)
+}
+
+func (m *App) handleWindowResizeEnd() {
+	m.winResize.DragEnd(m.windowBlurEnabled, ActivePalette().IsDark)
 }
 
 // --- Menus & File Dialogs ---
@@ -1517,6 +1560,12 @@ func (m *App) toggleFullscreen() {
 		} else {
 			b.Show()
 		}
+	}
+	if m.resizeLayout != nil {
+		m.resizeLayout.disabled = next
+	}
+	if m.windowRoot != nil {
+		m.windowRoot.Refresh()
 	}
 	if next {
 		m.expandBtn.SetIconGetter(func(ic *IconSet) fyne.Resource { return ic.Collapse })

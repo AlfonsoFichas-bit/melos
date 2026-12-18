@@ -19,7 +19,7 @@ Este repositorio contiene una aplicación de escritorio escrita en Go; no es una
 - `internal/audio/player.go`: motor de audio con `beep/v2` (decodificación, remuestreo, seek, volumen y evento de fin de pista).
 - `internal/audio/metadata.go`: lector en Go puro de metadatos y carátulas embebidas/locales (MP3, FLAC, OGG, WAV).
 - `internal/playlist/queue.go`: cola de reproducción, escaneo de carpetas, búsqueda, repetición y aleatorio.
-- `internal/ui/`: ventana borde a borde y layouts (`app.go`, `widgets.go`), temas y colores dinámicos de portada (`theme.go`, `colors.go`), idiomas en vivo (`i18n.go`), modal de configuración (`settings.go`), iconos SVG (`icons.go`), portadas (`artwork.go`), blur/transparencia de ventana por plataforma (`window_blur_*.go`, `window_bridge.go`) y redimensionado nativo de la ventana sin bordes (`window_resize_*.go`).
+- `internal/ui/`: ventana borde a borde y layouts (`app.go`, `widgets.go`), temas y colores dinámicos de portada (`theme.go`, `colors.go`), idiomas en vivo (`i18n.go`), modal de configuración (`settings.go`), iconos SVG (`icons.go`), portadas (`artwork.go`), blur/transparencia de ventana por plataforma (`window_blur_*.go`, `window_bridge.go`) y redimensionado de la ventana sin bordes desde los 4 bordes y 4 esquinas (controles superpuestos en `widgets.go` y controlador en `window_bridge.go`).
 - `go.mod` / `go.sum`: definición del módulo y dependencias Go.
 - `README.md`: instrucciones de uso, funciones y requisitos.
 - `docs/`: material de referencia (capturas y una implementación de referencia). No es código fuente de la aplicación en ejecución.

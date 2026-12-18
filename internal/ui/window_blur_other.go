@@ -23,3 +23,15 @@ func platformUpdateWindowDrag() bool {
 }
 
 func platformEndWindowDrag(_ bool, _ bool) {}
+
+func platformBeginWindowResize(_ reflect.Value, _ resizeDir, _, _ int, _ bool, _ bool) bool {
+	return false
+}
+
+func platformUpdateWindowResize() bool {
+	return false
+}
+
+func platformEndWindowResize(_ bool, _ bool) {}
+
+func platformApplyResizeHoverCursor(_ resizeDir) {}

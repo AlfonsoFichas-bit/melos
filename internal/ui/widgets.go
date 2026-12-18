@@ -1667,6 +1667,248 @@ func truncateText(text string, size float32, style fyne.TextStyle, maxWidth floa
 	return string(runes[:lo]) + ellipsis
 }
 
+// --- WindowResizeGrip & OverlayLayout: 8-direction borderless window resize handles ---
+
+type windowResizeGrip struct {
+	widget.BaseWidget
+
+	dir       resizeDir
+	hovered   bool
+	dragging  bool
+	onDrag    func(dir resizeDir, ev *fyne.DragEvent)
+	onDragEnd func()
+}
+
+func newWindowResizeGrip(dir resizeDir, onDrag func(resizeDir, *fyne.DragEvent), onDragEnd func()) *windowResizeGrip {
+	g := &windowResizeGrip{
+		dir:       dir,
+		onDrag:    onDrag,
+		onDragEnd: onDragEnd,
+	}
+	g.ExtendBaseWidget(g)
+	return g
+}
+
+func (g *windowResizeGrip) Dragged(ev *fyne.DragEvent) {
+	g.dragging = true
+	if g.onDrag != nil {
+		g.onDrag(g.dir, ev)
+	}
+	g.Refresh()
+}
+
+func (g *windowResizeGrip) DragEnd() {
+	g.dragging = false
+	g.Refresh()
+	if g.onDragEnd != nil {
+		g.onDragEnd()
+	}
+}
+
+func (g *windowResizeGrip) MouseIn(_ *desktop.MouseEvent) {
+	g.hovered = true
+	g.Refresh()
+	platformApplyResizeHoverCursor(g.dir)
+}
+
+func (g *windowResizeGrip) MouseMoved(_ *desktop.MouseEvent) {
+	if g.hovered {
+		platformApplyResizeHoverCursor(g.dir)
+	}
+}
+
+func (g *windowResizeGrip) MouseOut() {
+	g.hovered = false
+	g.Refresh()
+}
+
+func (g *windowResizeGrip) Cursor() desktop.Cursor {
+	if g.dir == resizeTop || g.dir == resizeBottom {
+		return desktop.VResizeCursor
+	}
+	return desktop.HResizeCursor
+}
+
+func (g *windowResizeGrip) CreateRenderer() fyne.WidgetRenderer {
+	barA := canvas.NewRectangle(color.Transparent)
+	barB := canvas.NewRectangle(color.Transparent)
+	barA.Hide()
+	barB.Hide()
+	return &windowResizeGripRenderer{
+		grip:    g,
+		barA:    barA,
+		barB:    barB,
+		objects: []fyne.CanvasObject{barA, barB},
+	}
+}
+
+type windowResizeGripRenderer struct {
+	grip    *windowResizeGrip
+	barA    *canvas.Rectangle
+	barB    *canvas.Rectangle
+	objects []fyne.CanvasObject
+}
+
+func (r *windowResizeGripRenderer) MinSize() fyne.Size {
+	return fyne.NewSize(0, 0)
+}
+
+func (r *windowResizeGripRenderer) Layout(size fyne.Size) {
+	if !r.grip.hovered && !r.grip.dragging {
+		r.barA.Hide()
+		r.barB.Hide()
+		return
+	}
+
+	const t float32 = 2
+	dir := r.grip.dir
+
+	switch dir {
+	case resizeTop:
+		r.barA.Show()
+		r.barA.Move(fyne.NewPos(0, 0))
+		r.barA.Resize(fyne.NewSize(size.Width, t))
+		r.barB.Hide()
+	case resizeBottom:
+		r.barA.Show()
+		r.barA.Move(fyne.NewPos(0, size.Height-t))
+		r.barA.Resize(fyne.NewSize(size.Width, t))
+		r.barB.Hide()
+	case resizeLeft:
+		r.barA.Show()
+		r.barA.Move(fyne.NewPos(0, 0))
+		r.barA.Resize(fyne.NewSize(t, size.Height))
+		r.barB.Hide()
+	case resizeRight:
+		r.barA.Show()
+		r.barA.Move(fyne.NewPos(size.Width-t, 0))
+		r.barA.Resize(fyne.NewSize(t, size.Height))
+		r.barB.Hide()
+	case resizeTopLeft:
+		r.barA.Show()
+		r.barA.Move(fyne.NewPos(0, 0))
+		r.barA.Resize(fyne.NewSize(size.Width, t))
+		r.barB.Show()
+		r.barB.Move(fyne.NewPos(0, 0))
+		r.barB.Resize(fyne.NewSize(t, size.Height))
+	case resizeTopRight:
+		r.barA.Show()
+		r.barA.Move(fyne.NewPos(0, 0))
+		r.barA.Resize(fyne.NewSize(size.Width, t))
+		r.barB.Show()
+		r.barB.Move(fyne.NewPos(size.Width-t, 0))
+		r.barB.Resize(fyne.NewSize(t, size.Height))
+	case resizeBottomLeft:
+		r.barA.Show()
+		r.barA.Move(fyne.NewPos(0, size.Height-t))
+		r.barA.Resize(fyne.NewSize(size.Width, t))
+		r.barB.Show()
+		r.barB.Move(fyne.NewPos(0, 0))
+		r.barB.Resize(fyne.NewSize(t, size.Height))
+	case resizeBottomRight:
+		r.barA.Show()
+		r.barA.Move(fyne.NewPos(0, size.Height-t))
+		r.barA.Resize(fyne.NewSize(size.Width, t))
+		r.barB.Show()
+		r.barB.Move(fyne.NewPos(size.Width-t, 0))
+		r.barB.Resize(fyne.NewSize(t, size.Height))
+	default:
+		r.barA.Hide()
+		r.barB.Hide()
+	}
+}
+
+func (r *windowResizeGripRenderer) Refresh() {
+	p := ActivePalette()
+	var col color.Color = color.Transparent
+	if r.grip.dragging {
+		col = p.Accent
+	} else if r.grip.hovered {
+		col = mixNRGBA(p.Divider, p.Accent, 0.60)
+	}
+	r.barA.FillColor = col
+	r.barB.FillColor = col
+	r.Layout(r.grip.Size())
+	r.barA.Refresh()
+	r.barB.Refresh()
+}
+
+func (r *windowResizeGripRenderer) Objects() []fyne.CanvasObject { return r.objects }
+func (r *windowResizeGripRenderer) Destroy()                     {}
+
+// Objects order: [0: contentRoot, 1: Top, 2: Bottom, 3: Left, 4: Right, 5: TopLeft, 6: TopRight, 7: BottomLeft, 8: BottomRight]
+type windowResizeOverlayLayout struct {
+	disabled bool
+}
+
+func (l *windowResizeOverlayLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	if len(objects) == 0 {
+		return fyne.NewSize(360, 480)
+	}
+	return objects[0].MinSize()
+}
+
+func (l *windowResizeOverlayLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	if len(objects) == 0 {
+		return
+	}
+	objects[0].Move(fyne.NewPos(0, 0))
+	objects[0].Resize(size)
+
+	if len(objects) < 9 {
+		return
+	}
+	if l.disabled {
+		for i := 1; i < 9; i++ {
+			objects[i].Hide()
+		}
+		return
+	}
+
+	for i := 1; i < 9; i++ {
+		objects[i].Show()
+	}
+
+	const edgeT float32 = 5
+	const cornerL float32 = 10
+
+	horizW := size.Width - cornerL*2
+	if horizW < 0 {
+		horizW = 0
+	}
+	vertH := size.Height - cornerL*2
+	if vertH < 0 {
+		vertH = 0
+	}
+
+	// Top & Bottom edges
+	objects[1].Move(fyne.NewPos(cornerL, 0))
+	objects[1].Resize(fyne.NewSize(horizW, edgeT))
+
+	objects[2].Move(fyne.NewPos(cornerL, size.Height-edgeT))
+	objects[2].Resize(fyne.NewSize(horizW, edgeT))
+
+	// Left & Right edges
+	objects[3].Move(fyne.NewPos(0, cornerL))
+	objects[3].Resize(fyne.NewSize(edgeT, vertH))
+
+	objects[4].Move(fyne.NewPos(size.Width-edgeT, cornerL))
+	objects[4].Resize(fyne.NewSize(edgeT, vertH))
+
+	// 4 Corners
+	objects[5].Move(fyne.NewPos(0, 0))
+	objects[5].Resize(fyne.NewSize(cornerL, cornerL))
+
+	objects[6].Move(fyne.NewPos(size.Width-cornerL, 0))
+	objects[6].Resize(fyne.NewSize(cornerL, cornerL))
+
+	objects[7].Move(fyne.NewPos(0, size.Height-cornerL))
+	objects[7].Resize(fyne.NewSize(cornerL, cornerL))
+
+	objects[8].Move(fyne.NewPos(size.Width-cornerL, size.Height-cornerL))
+	objects[8].Resize(fyne.NewSize(cornerL, cornerL))
+}
+
 func clamp01(v float64) float64 {
 	if v < 0 {
 		return 0

@@ -4,7 +4,7 @@ Reproductor de música de escritorio minimalista construido con [Fyne](https://f
 
 ## Funciones
 
-- **Ventana limpia sin barra de título**: interfaz de borde a borde donde `×` cierra la aplicación, `⤢` alterna pantalla completa, puedes arrastrar cualquier zona libre de la barra superior o del fondo del reproductor para mover la ventana y redimensionarla arrastrando sus bordes o esquinas (en Windows mediante hit-testing nativo, sin barra de título).
+- **Ventana limpia sin barra de título y redimensionable**: interfaz de borde a borde donde `×` cierra la aplicación, `⤢` alterna pantalla completa, puedes arrastrar cualquier zona libre de la barra superior o del fondo del reproductor para mover la ventana, y redimensionarla libremente desde cualquiera de sus 4 bordes o 4 esquinas sin barra de título del sistema.
 - **Columna dividida ajustable**: arrastra la línea separadora central para cambiar el ancho entre la cola y el panel de reproducción (doble clic para restablecer, posición guardada automáticamente).
 - **Colores dinámicos de la portada**: extrae automáticamente el color dominante de la carátula de cada canción para adaptar el acento (barra de progreso, ecualizador, controles activos) y tintar sutilmente los fondos tanto en **tema claro** como en **tema oscuro**.
 - **Tema claro y oscuro automático**: detecta el tema del sistema y permite alternar entre **Sistema / Claro / Oscuro** y activar/desactivar los colores de portada (`T`, `C`, clic derecho o menú de `Open Files...`).
