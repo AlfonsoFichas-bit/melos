@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "fyne-gui-dev-cn": {
+      "commit": "6506688355e638deca4bb5e1e091c16bef0a581f",
+      "computedHash": "cfe60be370870b19b666cdbe671582485be7a54089d6bc0be49c3dae635ae510",
+      "skillPath": "golang-dev-plugin-cn/skills/fyne-gui-dev-cn/SKILL.md",
+      "source": "SnowPhoenix0105/golang-dev-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
