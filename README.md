@@ -54,6 +54,21 @@ go run . ~/Music/MiAlbum
 go build -o melos .
 ```
 
+## Instalar con Scoop (Windows)
+
+Melos tiene un bucket propio de [Scoop](https://scoop.sh/). No se requiere cuenta de Scoop, ni empresa, ni organización:
+
+```powershell
+scoop bucket add melos https://github.com/AlfonsoFichas-bit/melos-scoop-bucket
+scoop install melos
+```
+
+El bucket se encuentra en [`AlfonsoFichas-bit/melos-scoop-bucket`](https://github.com/AlfonsoFichas-bit/melos-scoop-bucket) y se actualiza automáticamente en cada nuevo release de GitHub.
+
+## Instalar desde ZIP (Windows)
+
+Descarga `melos_windows_amd64.zip` desde [GitHub Releases](https://github.com/AlfonsoFichas-bit/melos/releases), extrae el contenido y ejecuta `melos.exe`.
+
 ## Estructura
 
 - `main.go` — punto de entrada de la aplicación.
