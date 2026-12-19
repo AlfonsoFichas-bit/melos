@@ -33,9 +33,15 @@ const (
 	prefKeyLastDir            = "last_dir"
 	prefKeyRepeat             = "repeat_mode"
 	prefKeyShuffle            = "shuffle"
+	prefKeyWindowWidth        = "window_width"
+	prefKeyWindowHeight       = "window_height"
 
 	defaultSplitRatio         = 0.565
 	defaultWindowTransparency = 20.0
+	defaultWindowWidth        = 920
+	defaultWindowHeight       = 636
+	minWindowWidth            = 360
+	minWindowHeight           = 480
 )
 
 // App coordinates the borderless Melos window, audio engine, playlist queue,
@@ -131,6 +137,7 @@ func NewApp(a fyne.App, initialPaths []string) *App {
 
 	mt := NewMelosTheme(savedTheme, dynColors, color.NRGBA{}, false)
 	a.Settings().SetTheme(mt)
+	a.SetIcon(iconApp)
 
 	// Create borderless (no OS titlebar) window via Fyne's desktop driver.
 	var w fyne.Window
@@ -143,7 +150,7 @@ func NewApp(a fyne.App, initialPaths []string) *App {
 	}
 	w.SetIcon(iconApp)
 	w.SetPadded(false)
-	w.Resize(fyne.NewSize(920, 636))
+	w.Resize(windowSizeFromPreferences(prefs))
 	w.CenterOnScreen()
 
 	m := &App{
@@ -174,6 +181,20 @@ func NewApp(a fyne.App, initialPaths []string) *App {
 // ShowAndRun displays the main window and starts the Fyne event loop.
 func (m *App) ShowAndRun() {
 	m.win.ShowAndRun()
+}
+
+// windowSizeFromPreferences returns the last window size chosen by the user,
+// falling back to the default startup size on first launch.
+func windowSizeFromPreferences(prefs fyne.Preferences) fyne.Size {
+	width := float32(prefs.FloatWithFallback(prefKeyWindowWidth, defaultWindowWidth))
+	height := float32(prefs.FloatWithFallback(prefKeyWindowHeight, defaultWindowHeight))
+	if width < minWindowWidth {
+		width = minWindowWidth
+	}
+	if height < minWindowHeight {
+		height = minWindowHeight
+	}
+	return fyne.NewSize(width, height)
 }
 
 func (m *App) restorePreferences() {
@@ -614,6 +635,7 @@ func (m *App) wireEvents() {
 
 	m.win.SetOnClosed(func() {
 		m.closeOnce.Do(func() {
+			m.saveWindowSize()
 			close(m.done)
 			m.engine.Close()
 		})
@@ -978,6 +1000,22 @@ func (m *App) handleWindowResize(dir resizeDir, ev *fyne.DragEvent) {
 
 func (m *App) handleWindowResizeEnd() {
 	m.winResize.DragEnd(m.windowBlurEnabled, ActivePalette().IsDark)
+	m.saveWindowSize()
+}
+
+// saveWindowSize persists the current window dimensions so the next launch
+// restores the size the user adjusted. Fullscreen sizes are never saved.
+func (m *App) saveWindowSize() {
+	if m.win == nil || m.win.FullScreen() {
+		return
+	}
+	size := m.win.Canvas().Size()
+	if size.Width < 1 || size.Height < 1 {
+		return
+	}
+	prefs := m.fyneApp.Preferences()
+	prefs.SetFloat(prefKeyWindowWidth, float64(size.Width))
+	prefs.SetFloat(prefKeyWindowHeight, float64(size.Height))
 }
 
 // --- Menus & File Dialogs ---
