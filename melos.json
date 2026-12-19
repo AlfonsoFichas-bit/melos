@@ -1,0 +1,14 @@
+{
+    "version": "1.0.0",
+    "description": "Melos - Reproductor de música simple para escritorio",
+    "homepage": "https://github.com/your-username/melos",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/AlfonsoFichas-bit/melos/releases/download/v1.0.0/melos_windows_amd64.zip",
+            "hash": "sha256:747BA672F2C0C28E575DC9F20ED63F5875DE8E5B4FDA52A22BD46309B8176852"
+        }
+    },
+    "extract_dir": "melos",
+    "bin": "melos.exe"
+}
