@@ -40,5 +40,6 @@ go.work
 go.work.sum
 
 .agents/
+.thinkrail
 *.zip
 *.sha256
