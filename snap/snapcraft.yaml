@@ -17,9 +17,15 @@ grade: stable
 confinement: strict
 icon: snap/gui/melos.png
 
+layout:
+  /etc/asound.conf:
+    bind-file: $SNAP/etc/asound.conf
+
 apps:
   melos:
     command: bin/melos
+    command-chain:
+      - bin/alsa-env
     extensions:
       - gnome
     plugs:
@@ -28,6 +34,13 @@ apps:
       - removable-media
 
 parts:
+  alsa-setup:
+    plugin: dump
+    source: snap/local
+    organize:
+      asound.conf: etc/asound.conf
+      alsa-env: bin/alsa-env
+
   melos:
     plugin: go
     source: .

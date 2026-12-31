@@ -1,0 +1,9 @@
+#!/bin/sh
+export ALSA_CONFIG_DIR="$SNAP/usr/share/alsa"
+for d in "$SNAP"/usr/lib/*-linux-gnu/alsa-lib; do
+  if [ -d "$d" ]; then
+    export ALSA_PLUGIN_DIR="$d"
+    break
+  fi
+done
+exec "$@"
