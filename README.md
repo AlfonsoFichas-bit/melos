@@ -54,16 +54,41 @@ go run . ~/Music/MiAlbum
 go build -o melos .
 ```
 
-## Instalar con Scoop (Windows)
-
-Melos tiene un bucket propio de [Scoop](https://scoop.sh/). No se requiere cuenta de Scoop, ni empresa, ni organización:
+En Windows (sin ventana de terminal y con el icono embebido en el `.exe` mediante `resource_windows_amd64.syso`):
 
 ```powershell
-scoop bucket add melos https://github.com/AlfonsoFichas-bit/melos-scoop-bucket
+go build -ldflags="-H=windowsgui -s -w" -o melos.exe .
+```
+
+Si cambias el icono o los metadatos de Windows (`assets/logo/melos_icon.ico` / `assets/logo/melos.rc`), regenera el recurso antes de compilar:
+
+```powershell
+windres -i assets\logo\melos.rc -I assets\logo -o resource_windows_amd64.syso -F pe-x86-64 -O coff
+```
+
+## Instalar con Scoop (Windows)
+
+Si usas [Scoop](https://scoop.sh/), puedes añadir este repositorio como bucket e instalar la aplicación fácilmente:
+
+```powershell
+# 1. Añadir el bucket
+scoop bucket add melos https://github.com/AlfonsoFichas-bit/melos.git
+
+# 2. Instalar
 scoop install melos
 ```
 
-El bucket se encuentra en [`AlfonsoFichas-bit/melos-scoop-bucket`](https://github.com/AlfonsoFichas-bit/melos-scoop-bucket) y se actualiza automáticamente en cada nuevo release de GitHub.
+O si prefieres instalarla directamente sin agregar el bucket:
+
+```powershell
+scoop install https://raw.githubusercontent.com/AlfonsoFichas-bit/melos/master/bucket/melos.json
+```
+
+Para actualizar la aplicación a futuras versiones:
+
+```powershell
+scoop update melos
+```
 
 ## Instalar desde ZIP (Windows)
 
