@@ -1,0 +1,57 @@
+name: melos
+base: core24
+version: '1.0.1'
+summary: Minimalist desktop music player built with Go and Fyne
+description: |
+  Melos is a lightweight, borderless desktop music player written in Go using
+  Fyne and beep.
+
+  Features:
+  - Clean borderless resizable window with dynamic cover-art accent colors
+  - Automatic light/dark theme and optional window blur/transparency
+  - Full playlist queue with folder scanning, live search, repeat, and shuffle
+  - Built-in metadata and album art reader for MP3, FLAC, OGG Vorbis, and WAV
+  - Multi-language UI (English, Spanish, Portuguese)
+license: MIT
+grade: stable
+confinement: strict
+icon: snap/gui/melos.png
+
+apps:
+  melos:
+    command: bin/melos
+    extensions:
+      - gnome
+    plugs:
+      - audio-playback
+      - home
+      - removable-media
+
+parts:
+  melos:
+    plugin: go
+    source: .
+    build-snaps:
+      - go/1.27/stable
+    build-environment:
+      - CGO_ENABLED: "1"
+    build-packages:
+      - gcc
+      - pkg-config
+      - libgl1-mesa-dev
+      - xorg-dev
+      - libwayland-dev
+      - libxkbcommon-dev
+      - libasound2-dev
+    stage-packages:
+      - libasound2t64
+      - libasound2-plugins
+      - libgl1
+      - libx11-6
+      - libxcursor1
+      - libxi6
+      - libxinerama1
+      - libxrandr2
+      - libxxf86vm1
+      - libxkbcommon0
+      - x11-utils
