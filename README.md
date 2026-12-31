@@ -90,6 +90,14 @@ Para actualizar la aplicación a futuras versiones:
 scoop update melos
 ```
 
+## Instalar desde Snapcraft
+
+[![Instalar desde Snap Store](https://snapcraft.io/es/dark/install.svg)](https://snapcraft.io/melos)
+
+```bash
+sudo snap install melos
+```
+
 ## Instalar desde ZIP (Windows)
 
 Descarga `melos_windows_amd64.zip` desde [GitHub Releases](https://github.com/AlfonsoFichas-bit/melos/releases), extrae el contenido y ejecuta `melos.exe`.
