@@ -31,6 +31,7 @@ type Translations struct {
 	// Context & Popup Menus
 	AddAudioFile         string
 	AddFolder            string
+	AddYouTubeURL        string
 	Appearance           string
 	ThemeSystem          string
 	ThemeLight           string
@@ -84,6 +85,19 @@ type Translations struct {
 	ToastShuffleOff       string
 	ToastNoSupportedFiles string
 	ToastColumnWidthReset string
+
+	// YouTube / YouTube Music Modal & Playback
+	YouTubeModalTitle        string
+	YouTubeURLHint           string
+	YouTubeURLPlaceholder    string
+	Add                      string
+	Cancel                   string
+	YouTubeInvalidURL        string
+	YouTubeResolving         string
+	ToastYouTubeConnecting   string
+	ToastYouTubeAddedOne     string
+	ToastYouTubeAddedManyFmt string
+	ToastYouTubeErrorFmt     string
 }
 
 var catalogEN = Translations{
@@ -99,6 +113,7 @@ var catalogEN = Translations{
 
 	AddAudioFile:         "Add Audio File...",
 	AddFolder:            "Add Folder...",
+	AddYouTubeURL:        "Add from YouTube / YT Music...",
 	Appearance:           "Appearance",
 	ThemeSystem:          "System",
 	ThemeLight:           "Light",
@@ -150,6 +165,18 @@ var catalogEN = Translations{
 	ToastShuffleOff:       "Shuffle: Off",
 	ToastNoSupportedFiles: "No supported audio files found",
 	ToastColumnWidthReset: "Column width reset",
+
+	YouTubeModalTitle:        "Add from YouTube / YT Music",
+	YouTubeURLHint:           "Paste a YouTube or YouTube Music song or playlist URL:",
+	YouTubeURLPlaceholder:    "https://music.youtube.com/watch?v=... or playlist URL",
+	Add:                      "Add",
+	Cancel:                   "Cancel",
+	YouTubeInvalidURL:        "Please enter a valid YouTube or YouTube Music URL.",
+	YouTubeResolving:         "Loading link from YouTube...",
+	ToastYouTubeConnecting:   "Connecting to YouTube...",
+	ToastYouTubeAddedOne:     "Added 1 track from YouTube",
+	ToastYouTubeAddedManyFmt: "Added %d tracks from YouTube",
+	ToastYouTubeErrorFmt:     "YouTube error: %s",
 }
 
 var catalogES = Translations{
@@ -165,6 +192,7 @@ var catalogES = Translations{
 
 	AddAudioFile:         "Añadir archivo de audio...",
 	AddFolder:            "Añadir carpeta...",
+	AddYouTubeURL:        "Añadir desde YouTube / YT Music...",
 	Appearance:           "Apariencia",
 	ThemeSystem:          "Sistema",
 	ThemeLight:           "Claro",
@@ -216,6 +244,18 @@ var catalogES = Translations{
 	ToastShuffleOff:       "Aleatorio: Desactivado",
 	ToastNoSupportedFiles: "No se encontraron archivos de audio compatibles",
 	ToastColumnWidthReset: "Ancho de columnas restablecido",
+
+	YouTubeModalTitle:        "Añadir desde YouTube / YT Music",
+	YouTubeURLHint:           "Pega el enlace de una canción o playlist de YouTube o YouTube Music:",
+	YouTubeURLPlaceholder:    "https://music.youtube.com/watch?v=... o enlace de playlist",
+	Add:                      "Añadir",
+	Cancel:                   "Cancelar",
+	YouTubeInvalidURL:        "Introduce un enlace válido de YouTube o YouTube Music.",
+	YouTubeResolving:         "Cargando enlace de YouTube...",
+	ToastYouTubeConnecting:   "Conectando con YouTube...",
+	ToastYouTubeAddedOne:     "Se añadió 1 canción de YouTube",
+	ToastYouTubeAddedManyFmt: "Se añadieron %d canciones de YouTube",
+	ToastYouTubeErrorFmt:     "Error de YouTube: %s",
 }
 
 var catalogPT = Translations{
@@ -231,6 +271,7 @@ var catalogPT = Translations{
 
 	AddAudioFile:         "Adicionar arquivo de áudio...",
 	AddFolder:            "Adicionar pasta...",
+	AddYouTubeURL:        "Adicionar do YouTube / YT Music...",
 	Appearance:           "Aparência",
 	ThemeSystem:          "Sistema",
 	ThemeLight:           "Claro",
@@ -282,6 +323,18 @@ var catalogPT = Translations{
 	ToastShuffleOff:       "Aleatório: Desativado",
 	ToastNoSupportedFiles: "Nenhum arquivo de áudio compatível encontrado",
 	ToastColumnWidthReset: "Largura das colunas redefinida",
+
+	YouTubeModalTitle:        "Adicionar do YouTube / YT Music",
+	YouTubeURLHint:           "Cole o link de uma música ou playlist do YouTube ou YouTube Music:",
+	YouTubeURLPlaceholder:    "https://music.youtube.com/watch?v=... ou link da playlist",
+	Add:                      "Adicionar",
+	Cancel:                   "Cancelar",
+	YouTubeInvalidURL:        "Insira um link válido do YouTube ou YouTube Music.",
+	YouTubeResolving:         "Carregando link do YouTube...",
+	ToastYouTubeConnecting:   "Conectando ao YouTube...",
+	ToastYouTubeAddedOne:     "1 música do YouTube adicionada",
+	ToastYouTubeAddedManyFmt: "%d músicas do YouTube adicionadas",
+	ToastYouTubeErrorFmt:     "Erro do YouTube: %s",
 }
 
 // NormalizeLanguage validates a language code, falling back to English if unknown.

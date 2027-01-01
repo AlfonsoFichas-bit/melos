@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"image/color"
 	"math"
@@ -20,6 +22,7 @@ import (
 
 	"melos/internal/audio"
 	"melos/internal/playlist"
+	"melos/internal/youtube"
 )
 
 const (
@@ -54,6 +57,7 @@ type App struct {
 
 	engine *audio.Engine
 	queue  *playlist.Queue
+	yt     *youtube.Service
 
 	// Window blur, translucency, borderless drag & 8-way resize state
 	windowBlurEnabled  bool
@@ -62,6 +66,14 @@ type App struct {
 	winDrag            windowDragController
 	winResize          windowResizeController
 	settingsModal      *widget.PopUp
+	ytModal            *widget.PopUp
+	ytModalCancel      func()
+
+	// Async remote stream loading state
+	playGen      atomic.Uint64
+	loadingTrack atomic.Bool
+	loadCancelMu sync.Mutex
+	loadCancel   context.CancelFunc
 
 	// Filtered view of queue indices
 	filteredIdx []int
@@ -159,6 +171,7 @@ func NewApp(a fyne.App, initialPaths []string) *App {
 		melosTheme: mt,
 		engine:     audio.NewEngine(),
 		queue:      playlist.NewQueue(),
+		yt:         youtube.NewService(),
 		eqLevels:   [3]float64{0.24, 0.12, 0.19},
 		done:       make(chan struct{}),
 		metaJobs:   make(chan *playlist.Track, 512),
@@ -568,8 +581,21 @@ func (m *App) wireEvents() {
 		}
 	})
 
-	// Global keyboard shortcuts when not typing in search box
+	// Global keyboard shortcuts when not typing in search box or modal dialogs
 	m.win.Canvas().SetOnTypedKey(func(ev *fyne.KeyEvent) {
+		if m.ytModal != nil {
+			if ev.Name == fyne.KeyEscape {
+				m.closeYouTubeDialog()
+			}
+			return
+		}
+		if m.settingsModal != nil {
+			if ev.Name == fyne.KeyEscape {
+				m.settingsModal.Hide()
+				m.settingsModal = nil
+			}
+			return
+		}
 		if m.win.Canvas().Focused() == m.searchBox.Entry() {
 			if ev.Name == fyne.KeyEscape {
 				m.searchBox.SetText("")
@@ -624,10 +650,7 @@ func (m *App) wireEvents() {
 		case fyne.KeyF, fyne.KeyF11:
 			m.toggleFullscreen()
 		case fyne.KeyEscape:
-			if m.settingsModal != nil {
-				m.settingsModal.Hide()
-				m.settingsModal = nil
-			} else if m.win.FullScreen() {
+			if m.win.FullScreen() {
 				m.toggleFullscreen()
 			}
 		}
@@ -636,8 +659,10 @@ func (m *App) wireEvents() {
 	m.win.SetOnClosed(func() {
 		m.closeOnce.Do(func() {
 			m.saveWindowSize()
+			m.cancelPendingLoad()
 			close(m.done)
 			m.engine.Close()
+			m.yt.Close()
 		})
 	})
 }
@@ -737,6 +762,53 @@ func (m *App) enrichTrack(track *playlist.Track) {
 	if track == nil {
 		return
 	}
+
+	if track.IsRemote() {
+		if track.MetaLoaded {
+			return
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			select {
+			case <-m.done:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		img, coverHash, err := m.yt.FetchThumbnail(ctx, track.VideoID, track.ThumbURL)
+		cancel()
+
+		var thumb, cover = DefaultArtwork()
+		var accent color.NRGBA
+		var hasAccent bool
+		if err == nil && img != nil {
+			thumb, cover, accent, hasAccent = PrepareArtworkCached(coverHash, img)
+		}
+
+		updated := m.queue.UpdateTrackMetadata(
+			track.ID,
+			"",
+			"",
+			track.Album,
+			track.Duration,
+			thumb,
+			cover,
+			accent,
+			hasAccent,
+		)
+		if !updated {
+			return
+		}
+		trackID := track.ID
+		fyne.Do(func() {
+			m.trackList.Refresh()
+			if cur, _ := m.queue.Current(); cur != nil && cur.ID == trackID {
+				m.applyNowPlayingTrack(cur)
+			}
+		})
+		return
+	}
+
 	meta := audio.ReadMetadata(track.Path)
 	thumb, cover, accent, hasAccent := PrepareArtworkCached(meta.CoverHash, meta.Cover)
 	updated := m.queue.UpdateTrackMetadata(
@@ -1029,6 +1101,9 @@ func (m *App) showOpenFilesMenu() {
 		fyne.NewMenuItem(tr.AddFolder, func() {
 			m.openFolderDialog()
 		}),
+		fyne.NewMenuItem(tr.AddYouTubeURL, func() {
+			m.showYouTubeDialog()
+		}),
 		fyne.NewMenuItemSeparator(),
 		m.buildThemeSubmenuItem(),
 	)
@@ -1057,6 +1132,7 @@ func (m *App) showPlayerContextMenu(absPos fyne.Position) {
 	menu := fyne.NewMenu("",
 		fyne.NewMenuItem(tr.AddAudioFile, func() { m.openSingleFileDialog() }),
 		fyne.NewMenuItem(tr.AddFolder, func() { m.openFolderDialog() }),
+		fyne.NewMenuItem(tr.AddYouTubeURL, func() { m.showYouTubeDialog() }),
 		fyne.NewMenuItemSeparator(),
 		m.buildThemeSubmenuItem(),
 		fyne.NewMenuItemSeparator(),
@@ -1114,7 +1190,7 @@ func (m *App) openSingleFileDialog() {
 			m.addInputs([]string{path})
 		}
 	}, m.win)
-	fd.SetFilter(storage.NewExtensionFileFilter([]string{".mp3", ".wav", ".flac", ".ogg"}))
+	fd.SetFilter(storage.NewExtensionFileFilter([]string{".mp3", ".wav", ".flac", ".ogg", ".m4a"}))
 	m.applyLastDir(fd)
 	fd.Show()
 }
@@ -1160,22 +1236,116 @@ func (m *App) applyLastDir(fd *dialog.FileDialog) {
 // --- Queue Actions ---
 
 func (m *App) addInputs(inputs []string) {
-	paths := playlist.CollectAudioPaths(inputs)
-	if len(paths) == 0 {
+	var localInputs []string
+	var ytURLs []string
+	for _, in := range inputs {
+		if youtube.IsYouTubeURL(in) {
+			ytURLs = append(ytURLs, in)
+		} else {
+			localInputs = append(localInputs, in)
+		}
+	}
+
+	paths := playlist.CollectAudioPaths(localInputs)
+	if len(paths) == 0 && len(ytURLs) == 0 {
 		m.showToast(m.tr().ToastNoSupportedFiles)
 		return
 	}
 
+	if len(paths) > 0 {
+		wasEmpty := m.queue.Len() == 0
+		prevLen := m.queue.Len()
+		added := m.queue.AddPaths(paths)
+		if len(added) > 0 {
+			m.refreshFilteredList()
+			m.enqueueMetaJobs(added)
+
+			if wasEmpty || (!m.engine.HasTrack() && !m.loadingTrack.Load()) {
+				m.playIndex(prevLen)
+			}
+		}
+	}
+
+	for _, rawURL := range ytURLs {
+		u := rawURL
+		go func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() {
+				select {
+				case <-m.done:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+			tracks, startVideoID, err := m.yt.ResolveURL(ctx, u)
+			if err != nil || len(tracks) == 0 {
+				if err != nil && !errors.Is(err, context.Canceled) {
+					fyne.Do(func() {
+						m.showToast(fmt.Sprintf(m.tr().ToastYouTubeErrorFmt, err.Error()))
+					})
+				}
+				return
+			}
+			fyne.Do(func() {
+				m.addYouTubeTracks(tracks, startVideoID)
+			})
+		}()
+	}
+}
+
+func (m *App) addYouTubeTracks(tracks []youtube.TrackMeta, startVideoID string) {
+	if len(tracks) == 0 {
+		return
+	}
+
 	wasEmpty := m.queue.Len() == 0
-	prevLen := m.queue.Len()
-	added := m.queue.AddPaths(paths)
+	items := make([]playlist.RemoteTrackInput, 0, len(tracks))
+	for _, t := range tracks {
+		items = append(items, playlist.RemoteTrackInput{
+			VideoID:   t.VideoID,
+			SourceURL: t.SourceURL,
+			ThumbURL:  t.ThumbURL,
+			Title:     t.Title,
+			Artist:    t.Artist,
+			Album:     t.Album,
+			Duration:  t.Duration,
+		})
+	}
+
+	added := m.queue.AddRemoteTracks(items)
 	if len(added) == 0 {
 		return
 	}
 
 	m.refreshFilteredList()
+	m.enqueueMetaJobs(added)
 
-	for _, t := range added {
+	tr := m.tr()
+	if len(added) == 1 {
+		m.showToast(tr.ToastYouTubeAddedOne)
+	} else {
+		m.showToast(fmt.Sprintf(tr.ToastYouTubeAddedManyFmt, len(added)))
+	}
+
+	if wasEmpty || (!m.engine.HasTrack() && !m.loadingTrack.Load()) {
+		targetID := added[0].ID
+		if startVideoID != "" {
+			for _, t := range added {
+				if t.VideoID == startVideoID {
+					targetID = t.ID
+					break
+				}
+			}
+		}
+		if idx := m.queue.IndexByID(targetID); idx >= 0 {
+			m.playIndex(idx)
+		}
+	}
+}
+
+func (m *App) enqueueMetaJobs(tracks []*playlist.Track) {
+	for _, t := range tracks {
 		select {
 		case m.metaJobs <- t:
 		default:
@@ -1186,10 +1356,6 @@ func (m *App) addInputs(inputs []string) {
 				}
 			}(t)
 		}
-	}
-
-	if wasEmpty || !m.engine.HasTrack() {
-		m.playIndex(prevLen)
 	}
 }
 
@@ -1208,11 +1374,12 @@ func (m *App) showTrackContextMenu(queueIdx int, absPos fyne.Position) {
 }
 
 func (m *App) removeTrackAt(queueIdx int) {
-	wasPlaying := m.engine.IsPlaying()
+	wasPlaying := m.engine.IsPlaying() || m.loadingTrack.Load()
 	removedActive := m.queue.RemoveAt(queueIdx)
 	m.refreshFilteredList()
 
 	if m.queue.Len() == 0 {
+		m.cancelPendingLoad()
 		m.engine.Close()
 		ClearArtworkCache()
 		m.resetNowPlaying()
@@ -1220,6 +1387,7 @@ func (m *App) removeTrackAt(queueIdx int) {
 	}
 
 	if removedActive {
+		m.cancelPendingLoad()
 		_, curIdx := m.queue.Current()
 		if curIdx >= 0 && wasPlaying {
 			m.playIndex(curIdx)
@@ -1240,7 +1408,9 @@ func (m *App) clearQueue() {
 	if m.queue.Len() == 0 {
 		return
 	}
+	m.cancelPendingLoad()
 	m.engine.Close()
+	m.yt.ClearCache()
 	m.queue.Clear()
 	ClearArtworkCache()
 	m.searchBox.SetText("")
@@ -1251,9 +1421,37 @@ func (m *App) clearQueue() {
 
 // --- Playback Controls ---
 
+func (m *App) cancelPendingLoad() {
+	m.playGen.Add(1)
+	m.loadingTrack.Store(false)
+	m.loadCancelMu.Lock()
+	if m.loadCancel != nil {
+		m.loadCancel()
+		m.loadCancel = nil
+	}
+	m.loadCancelMu.Unlock()
+}
+
+func (m *App) setPendingLoadCancel(cancel context.CancelFunc) {
+	m.loadCancelMu.Lock()
+	if m.loadCancel != nil {
+		m.loadCancel()
+	}
+	m.loadCancel = cancel
+	m.loadCancelMu.Unlock()
+}
+
 func (m *App) playIndex(queueIdx int) {
 	track := m.queue.SetCurrent(queueIdx)
 	if track == nil {
+		return
+	}
+
+	m.cancelPendingLoad()
+	gen := m.playGen.Load()
+
+	if track.IsRemote() {
+		m.playRemoteTrack(queueIdx, track, gen)
 		return
 	}
 
@@ -1289,6 +1487,189 @@ func (m *App) playIndex(queueIdx int) {
 	}
 }
 
+func (m *App) playRemoteTrack(queueIdx int, track *playlist.Track, gen uint64) {
+	// Stop current audio cleanly while connecting to YouTube.
+	m.engine.Close()
+	m.loadingTrack.Store(true)
+
+	// Prioritize thumbnail & dynamic cover color loading immediately.
+	if !track.MetaLoaded {
+		cp := *track
+		go m.enrichTrack(&cp)
+	}
+
+	m.applyNowPlayingTrack(track)
+	m.seekBar.SetEnabled(false)
+	m.seekBar.SetProgress(0)
+	m.elapsedTxt.Text = "00:00"
+	m.elapsedTxt.Refresh()
+	m.durationTxt.Text = formatDuration(track.Duration)
+	m.durationTxt.Refresh()
+	m.setPlayingIcon(false)
+	m.trackList.Refresh()
+	m.showToast(m.tr().ToastYouTubeConnecting)
+
+	if visIdx := m.visibleIndexForQueue(queueIdx); visIdx >= 0 {
+		m.trackList.ScrollTo(visIdx)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	m.setPendingLoadCancel(cancel)
+
+	trackCopy := *track
+	go func() {
+		defer cancel()
+
+		res, err := m.yt.OpenAudioStream(ctx, trackCopy.VideoID)
+		if err != nil {
+			m.finishRemoteLoadError(gen, err)
+			return
+		}
+
+		if m.playGen.Load() != gen {
+			if res.Cancel != nil {
+				res.Cancel()
+			}
+			if res.Closer != nil {
+				_ = res.Closer.Close()
+			}
+			return
+		}
+
+		fallbackDur := res.Duration
+		if fallbackDur <= 0 {
+			fallbackDur = trackCopy.Duration
+		}
+
+		// Propagate cancellation into the progressive stream while waiting/decoding headers.
+		var stopAbort func() bool
+		if res.Cancel != nil {
+			stopAbort = context.AfterFunc(ctx, res.Cancel)
+		}
+
+		// For M4A fallback streams that are not yet cached, wait until the temp file
+		// completes so MP4/fMP4 box scanning sees all fragments reliably.
+		if res.Format == youtube.FormatM4AAAC && res.WaitComplete != nil {
+			if werr := res.WaitComplete(ctx); werr != nil {
+				if stopAbort != nil {
+					stopAbort()
+				}
+				if res.Cancel != nil {
+					res.Cancel()
+				}
+				if res.Closer != nil {
+					_ = res.Closer.Close()
+				}
+				m.finishRemoteLoadError(gen, werr)
+				return
+			}
+		}
+
+		codec := audio.StreamCodecWebMOpus
+		if res.Format == youtube.FormatM4AAAC {
+			codec = audio.StreamCodecM4A
+		}
+		decoded, decErr := audio.DecodeStream(codec, res.Reader, res.Closer, fallbackDur)
+		if stopAbort != nil {
+			stopAbort()
+		}
+		if decErr != nil {
+			if res.Cancel != nil {
+				res.Cancel()
+			}
+			if res.Closer != nil {
+				_ = res.Closer.Close()
+			}
+			m.finishRemoteLoadError(gen, decErr)
+			return
+		}
+
+		if m.playGen.Load() != gen {
+			if res.Cancel != nil {
+				res.Cancel()
+			}
+			_ = decoded.Close()
+			return
+		}
+		select {
+		case <-m.done:
+			if res.Cancel != nil {
+				res.Cancel()
+			}
+			_ = decoded.Close()
+			return
+		default:
+		}
+
+		// Hand off playback on the UI thread so playGen validation and LoadAndPlayDecoded
+		// are strictly serialized with playIndex, clearQueue, removeTrackAt, and SetOnClosed.
+		fyne.Do(func() {
+			select {
+			case <-m.done:
+				if res.Cancel != nil {
+					res.Cancel()
+				}
+				_ = decoded.Close()
+				return
+			default:
+			}
+			if m.playGen.Load() != gen {
+				if res.Cancel != nil {
+					res.Cancel()
+				}
+				_ = decoded.Close()
+				return
+			}
+
+			dur, playErr := m.engine.LoadAndPlayDecoded(decoded, res.Cancel)
+			if playErr != nil {
+				m.loadingTrack.Store(false)
+				m.setPlayingIcon(false)
+				m.seekBar.SetEnabled(false)
+				m.showToast(fmt.Sprintf(m.tr().ToastYouTubeErrorFmt, playErr.Error()))
+				return
+			}
+			if dur <= 0 {
+				dur = fallbackDur
+			}
+			if dur > 0 {
+				m.queue.SetTrackDuration(trackCopy.ID, dur)
+			}
+
+			m.loadingTrack.Store(false)
+			m.seekBar.SetEnabled(dur > 0)
+			m.seekBar.SetProgress(0)
+			m.elapsedTxt.Text = "00:00"
+			m.elapsedTxt.Refresh()
+			m.durationTxt.Text = formatDuration(dur)
+			m.durationTxt.Refresh()
+			m.setPlayingIcon(true)
+			m.eqActive.Store(true)
+			m.trackList.Refresh()
+		})
+	}()
+}
+
+func (m *App) finishRemoteLoadError(gen uint64, err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	select {
+	case <-m.done:
+		return
+	default:
+	}
+	fyne.Do(func() {
+		if m.playGen.Load() != gen {
+			return
+		}
+		m.loadingTrack.Store(false)
+		m.setPlayingIcon(false)
+		m.seekBar.SetEnabled(false)
+		m.showToast(fmt.Sprintf(m.tr().ToastYouTubeErrorFmt, err.Error()))
+	})
+}
+
 func (m *App) handleTrackRowClicked(queueIdx int) {
 	_, curIdx := m.queue.Current()
 	if queueIdx == curIdx && m.engine.HasTrack() {
@@ -1299,6 +1680,9 @@ func (m *App) handleTrackRowClicked(queueIdx int) {
 }
 
 func (m *App) togglePlayPause() {
+	if m.loadingTrack.Load() {
+		return
+	}
 	if !m.engine.HasTrack() {
 		if m.queue.Len() > 0 {
 			_, curIdx := m.queue.Current()

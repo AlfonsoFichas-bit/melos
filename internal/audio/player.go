@@ -1,7 +1,9 @@
 package audio
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -28,11 +30,12 @@ type Engine struct {
 	speakerInited bool
 	speakerSR     beep.SampleRate
 
-	file       *os.File
-	streamer   beep.StreamSeekCloser
-	format     beep.Format
-	ctrl       *beep.Ctrl
-	volumeCtrl *effects.Volume
+	file         *os.File
+	streamer     beep.StreamSeekCloser
+	format       beep.Format
+	ctrl         *beep.Ctrl
+	volumeCtrl   *effects.Volume
+	cancelStream context.CancelFunc
 
 	volume float64 // linear 0.0 to 1.0
 	muted  bool
@@ -73,12 +76,14 @@ func DecodeByExt(f *os.File, path string) (beep.StreamSeekCloser, beep.Format, e
 		return flac.Decode(f)
 	case ".ogg":
 		return vorbis.Decode(f)
+	case ".m4a":
+		return DecodeM4A(f, nil, 0)
 	default:
-		return nil, beep.Format{}, fmt.Errorf("unsupported audio format: %s (supported: .mp3, .wav, .flac, .ogg)", filepath.Ext(path))
+		return nil, beep.Format{}, fmt.Errorf("unsupported audio format: %s (supported: .mp3, .wav, .flac, .ogg, .m4a)", filepath.Ext(path))
 	}
 }
 
-// LoadAndPlay opens, decodes, and immediately starts playing the given file.
+// LoadAndPlay opens, decodes, and immediately starts playing the given local audio file.
 func (e *Engine) LoadAndPlay(path string) (time.Duration, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -91,14 +96,93 @@ func (e *Engine) LoadAndPlay(path string) (time.Duration, error) {
 		return 0, err
 	}
 
+	return e.startPlayback(f, streamer, format, nil)
+}
+
+// StreamCodec identifies the container/codec for an online audio stream.
+type StreamCodec int
+
+const (
+	StreamCodecWebMOpus StreamCodec = iota
+	StreamCodecM4A
+)
+
+// DecodedStream encapsulates a decoded beep stream and format so callers outside package audio
+// do not need to import beep directly.
+type DecodedStream struct {
+	streamer beep.StreamSeekCloser
+	format   beep.Format
+}
+
+// Close releases the underlying decoded stream if it has not been handed off to Engine.
+func (d *DecodedStream) Close() error {
+	if d == nil || d.streamer == nil {
+		return nil
+	}
+	err := d.streamer.Close()
+	d.streamer = nil
+	return err
+}
+
+// DecodeStream decodes a seekable WebM/Opus or M4A stream in pure Go.
+func DecodeStream(codec StreamCodec, r io.ReadSeeker, closer io.Closer, fallbackDuration time.Duration) (*DecodedStream, error) {
+	var (
+		streamer beep.StreamSeekCloser
+		format   beep.Format
+		err      error
+	)
+	switch codec {
+	case StreamCodecWebMOpus:
+		streamer, format, err = DecodeWebMOpus(r, closer, fallbackDuration)
+	case StreamCodecM4A:
+		streamer, format, err = DecodeM4A(r, closer, fallbackDuration)
+	default:
+		return nil, fmt.Errorf("unsupported stream codec: %d", codec)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &DecodedStream{
+		streamer: streamer,
+		format:   format,
+	}, nil
+}
+
+// LoadAndPlayDecoded starts playing a DecodedStream created by DecodeStream.
+// Engine takes ownership of closing ds and invoking cancel when playback stops.
+func (e *Engine) LoadAndPlayDecoded(ds *DecodedStream, cancel context.CancelFunc) (time.Duration, error) {
+	if ds == nil || ds.streamer == nil {
+		return 0, fmt.Errorf("decoded audio stream is nil")
+	}
+	s := ds.streamer
+	f := ds.format
+	ds.streamer = nil
+	return e.startPlayback(nil, s, f, cancel)
+}
+
+// LoadAndPlayStreamer starts playing an already decoded beep.StreamSeekCloser (such as a YouTube stream).
+// If cancel is non-nil, it is invoked prior to closing the stream so blocked reads unblock cleanly.
+func (e *Engine) LoadAndPlayStreamer(streamer beep.StreamSeekCloser, format beep.Format, cancel context.CancelFunc) (time.Duration, error) {
+	if streamer == nil {
+		return 0, fmt.Errorf("audio streamer is nil")
+	}
+	return e.startPlayback(nil, streamer, format, cancel)
+}
+
+func (e *Engine) startPlayback(f *os.File, streamer beep.StreamSeekCloser, format beep.Format, cancel context.CancelFunc) (time.Duration, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	if !e.speakerInited {
 		e.speakerSR = defaultSpeakerSampleRate
 		if err := speaker.Init(e.speakerSR, e.speakerSR.N(time.Second/15)); err != nil {
+			if cancel != nil {
+				cancel()
+			}
 			_ = streamer.Close()
-			_ = f.Close()
+			if f != nil {
+				_ = f.Close()
+			}
 			return 0, fmt.Errorf("failed to initialize audio device: %w", err)
 		}
 		e.speakerInited = true
@@ -111,6 +195,7 @@ func (e *Engine) LoadAndPlay(path string) (time.Duration, error) {
 	e.file = f
 	e.streamer = streamer
 	e.format = format
+	e.cancelStream = cancel
 
 	var s beep.Streamer = streamer
 	if format.SampleRate != e.speakerSR {
@@ -167,6 +252,11 @@ func (e *Engine) Close() {
 }
 
 func (e *Engine) closeCurrentLocked() {
+	// Cancel any remote network stream FIRST so blocked reads exit before speaker.Clear acquires speaker.Lock.
+	if e.cancelStream != nil {
+		e.cancelStream()
+		e.cancelStream = nil
+	}
 	if e.speakerInited {
 		speaker.Clear()
 	}

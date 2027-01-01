@@ -11,9 +11,11 @@ Reproductor de música de escritorio minimalista construido con [Fyne](https://f
 - **Blur y transparencia de ventana**: desde el modal de configuración (`⚙`) puedes activar el desenfoque esmerilado por píxel (*Acrylic / DWM Blur* en Windows 10/11 manteniendo textos, iconos y portadas 100% nítidos; *KWin/Picom Blur* en Linux X11 y transparencia nativa en macOS) y ajustar en vivo la transparencia (`0% – 50%`).
 - **Soporte multiidioma en vivo**: interfaz disponible en **Inglés (English)**, **Español** y **Portugués (Português)** con detección automática del idioma del sistema y selector instantáneo dentro de Configuración (`⚙`).
 - **Cola de reproducción completa**: abrir archivos individuales o carpetas completas (recordando la última carpeta usada), arrastrar y soltar archivos/carpetas, o pasar rutas por línea de comandos.
+- **YouTube / YouTube Music**: añade canciones o playlists pegando su enlace desde el menú contextual o `Open Files...`; la reproducción por streaming progresivo usa WebM/Opus y M4A/AAC con caché temporal de sesión.
+- **Formatos de audio**: `.mp3`, `.wav`, `.flac`, `.ogg`, `.m4a` (AAC-LC y Opus) y streams WebM/Opus.
 - **Búsqueda en vivo**: filtra instantáneamente por título, artista o álbum.
 - **Modos de reproducción**: repetir (*Off / All / One*), aleatorio (*Shuffle*) y avance automático al finalizar cada pista.
-- **Metadatos y carátulas integradas con caché** (sin dependencias externas adicionales): lectura de tags y portadas embebidas en **MP3 (ID3v1/v2)**, **FLAC**, **OGG Vorbis** y **WAV**, además de carátulas locales (`cover.jpg`, `folder.png`, etc.).
+- **Metadatos y carátulas integradas con caché** (sin dependencias externas adicionales): lectura de tags y portadas embebidas en **MP3 (ID3v1/v2)**, **FLAC**, **OGG Vorbis**, **WAV** y **M4A (MP4/iTunes)**, además de carátulas locales (`cover.jpg`, `folder.png`, etc.).
 - **Barra de progreso interactiva**: clic o arrastre suave para adelantar/retroceder, con indicador de ecualizador animado a 60 FPS reactivo al audio en la pista activa.
 - **Control de volumen**: rueda del ratón sobre el panel del reproductor o teclas `↑` / `↓` y `M` para silenciar.
 - **Atajos de teclado**:
@@ -106,9 +108,12 @@ Descarga `melos_windows_amd64.zip` desde [GitHub Releases](https://github.com/Al
 
 - `main.go` — punto de entrada de la aplicación.
 - `internal/audio/player.go` — motor de audio con `beep/v2` (decodificación, remuestreo, seek, volumen y evento de fin de pista).
+- `internal/audio/m4a_decoder.go` / `webm_opus.go` — decodificadores puros en Go de M4A (AAC-LC/Opus) y WebM/Opus para archivos locales y streaming.
 - `internal/audio/metadata.go` — lector puro en Go de metadatos y carátulas embebidas/locales.
 - `internal/playlist/queue.go` — gestión de cola, escaneo de carpetas, búsqueda, repetición y orden aleatorio.
+- `internal/youtube/` — resolución de enlaces, metadatos, miniaturas y cache/streaming progresivo de YouTube / YouTube Music.
 - `internal/ui/app.go` — ventana principal, layouts, atajos y coordinación general.
+- `internal/ui/youtube_dialog.go` — modal para añadir canciones o playlists de YouTube / YouTube Music.
 - `internal/ui/theme.go` / `colors.go` — temas claro/oscuro, paletas y colores dinámicos extraídos de la portada.
 - `internal/ui/i18n.go` — traducciones en vivo (inglés, español y portugués).
 - `internal/ui/settings.go` — modal de configuración (idioma, tema, colores, blur y transparencia).

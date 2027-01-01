@@ -24,10 +24,22 @@ const (
 	RepeatOne
 )
 
+// TrackSource identifies where a track's audio stream originates.
+type TrackSource int
+
+const (
+	SourceLocal TrackSource = iota
+	SourceYouTube
+)
+
 // Track represents a single item in the playback queue.
 type Track struct {
 	ID          int
+	Source      TrackSource
 	Path        string
+	VideoID     string
+	SourceURL   string
+	ThumbURL    string
 	Title       string
 	Artist      string
 	Album       string
@@ -37,6 +49,22 @@ type Track struct {
 	AccentColor color.NRGBA
 	HasAccent   bool
 	MetaLoaded  bool
+}
+
+// IsRemote reports whether the track is streamed from an online source (YouTube / YouTube Music).
+func (t *Track) IsRemote() bool {
+	return t != nil && t.Source == SourceYouTube
+}
+
+// RemoteTrackInput holds initial metadata for a YouTube / YouTube Music track being queued.
+type RemoteTrackInput struct {
+	VideoID   string
+	SourceURL string
+	ThumbURL  string
+	Title     string
+	Artist    string
+	Album     string
+	Duration  time.Duration
 }
 
 // Queue manages the list of tracks, search filtering, repeat, and shuffle order.
@@ -144,6 +172,59 @@ func (q *Queue) AddPaths(paths []string) []*Track {
 		q.rebuildShuffleLocked()
 	}
 	return added
+}
+
+// AddRemoteTracks appends YouTube / YouTube Music tracks to the playback queue.
+// Returns the newly added tracks so callers can load thumbnails and dynamic accent colors asynchronously.
+func (q *Queue) AddRemoteTracks(items []RemoteTrackInput) []*Track {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	added := make([]*Track, 0, len(items))
+	for _, it := range items {
+		if strings.TrimSpace(it.VideoID) == "" {
+			continue
+		}
+		q.nextID++
+		title := strings.TrimSpace(it.Title)
+		if title == "" {
+			title = it.VideoID
+		}
+		artist := strings.TrimSpace(it.Artist)
+		if artist == "" {
+			artist = "Unknown Artist"
+		}
+		t := &Track{
+			ID:        q.nextID,
+			Source:    SourceYouTube,
+			VideoID:   it.VideoID,
+			SourceURL: it.SourceURL,
+			ThumbURL:  it.ThumbURL,
+			Title:     title,
+			Artist:    artist,
+			Album:     it.Album,
+			Duration:  it.Duration,
+		}
+		q.tracks = append(q.tracks, t)
+		added = append(added, t)
+	}
+
+	if q.shuffle && len(added) > 0 {
+		q.rebuildShuffleLocked()
+	}
+	return added
+}
+
+// IndexByID returns the current queue index of the track with the given ID, or -1 if absent.
+func (q *Queue) IndexByID(id int) int {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	for i, t := range q.tracks {
+		if t.ID == id {
+			return i
+		}
+	}
+	return -1
 }
 
 // UpdateTrackMetadata applies enriched metadata, processed artwork, and cover accent color to a track by ID.

@@ -33,6 +33,7 @@ var SupportedExtensions = map[string]bool{
 	".wav":  true,
 	".flac": true,
 	".ogg":  true,
+	".m4a":  true,
 }
 
 // IsSupportedAudio reports whether path has a supported audio extension.
@@ -54,6 +55,8 @@ func ReadMetadata(path string) Metadata {
 		parseOggVorbis(path, &meta)
 	case ".wav":
 		parseWAVInfo(path, &meta)
+	case ".m4a":
+		parseM4AMetadata(path, &meta)
 	}
 
 	if meta.Cover == nil {
@@ -710,5 +713,133 @@ func parseWAVInfo(path string, meta *Metadata) {
 				return
 			}
 		}
+	}
+}
+
+// --- MP4/M4A iTunes (moov/udta/meta/ilst) metadata & cover art parser ---
+
+func parseM4AMetadata(path string, meta *Metadata) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+
+	stat, err := f.Stat()
+	if err != nil || stat.Size() < 8 {
+		return
+	}
+
+	parseMP4Boxes(f, 0, stat.Size(), 0, meta)
+}
+
+func parseMP4Boxes(f *os.File, start, end int64, depth int, meta *Metadata) {
+	if depth > 6 {
+		return
+	}
+	hdr := make([]byte, 8)
+	pos := start
+	for pos+8 <= end {
+		if _, err := f.ReadAt(hdr, pos); err != nil {
+			return
+		}
+		size := int64(binary.BigEndian.Uint32(hdr[0:4]))
+		boxType := string(hdr[4:8])
+		hdrLen := int64(8)
+
+		if size == 1 {
+			if pos+16 > end {
+				return
+			}
+			ext := make([]byte, 8)
+			if _, err := f.ReadAt(ext, pos+8); err != nil {
+				return
+			}
+			size = int64(binary.BigEndian.Uint64(ext))
+			hdrLen = 16
+		} else if size == 0 {
+			size = end - pos
+		}
+		if size < hdrLen || pos+size > end {
+			return
+		}
+
+		bodyStart := pos + hdrLen
+		bodyEnd := pos + size
+
+		switch boxType {
+		case "moov", "udta":
+			parseMP4Boxes(f, bodyStart, bodyEnd, depth+1, meta)
+		case "meta":
+			// FullBox: skip 4-byte version+flags before child boxes.
+			if bodyStart+4 <= bodyEnd {
+				parseMP4Boxes(f, bodyStart+4, bodyEnd, depth+1, meta)
+			}
+		case "ilst":
+			parseMP4Ilst(f, bodyStart, bodyEnd, meta)
+			return
+		}
+		pos = bodyEnd
+	}
+}
+
+func parseMP4Ilst(f *os.File, start, end int64, meta *Metadata) {
+	hdr := make([]byte, 8)
+	pos := start
+	for pos+8 <= end {
+		if _, err := f.ReadAt(hdr, pos); err != nil {
+			return
+		}
+		size := int64(binary.BigEndian.Uint32(hdr[0:4]))
+		itemType := string(hdr[4:8])
+		if size < 8 || pos+size > end {
+			return
+		}
+		itemEnd := pos + size
+
+		// Look for child "data" atom inside the ilst item.
+		dpos := pos + 8
+		for dpos+16 <= itemEnd {
+			if _, err := f.ReadAt(hdr, dpos); err != nil {
+				break
+			}
+			dsize := int64(binary.BigEndian.Uint32(hdr[0:4]))
+			dtype := string(hdr[4:8])
+			if dsize < 16 || dpos+dsize > itemEnd {
+				break
+			}
+			if dtype == "data" {
+				payloadLen := dsize - 16
+				if payloadLen > 0 && payloadLen <= 24*1024*1024 {
+					payload := make([]byte, payloadLen)
+					if _, err := f.ReadAt(payload, dpos+16); err == nil {
+						switch itemType {
+						case "\xa9nam":
+							if s := strings.TrimSpace(string(payload)); s != "" {
+								meta.Title = s
+							}
+						case "\xa9ART":
+							if s := strings.TrimSpace(string(payload)); s != "" {
+								meta.Artist = s
+							}
+						case "\xa9alb":
+							if s := strings.TrimSpace(string(payload)); s != "" {
+								meta.Album = s
+							}
+						case "covr":
+							if meta.Cover == nil {
+								if img, _, err := image.Decode(bytes.NewReader(payload)); err == nil && img != nil {
+									meta.Cover = img
+									meta.CoverHash = hashImageBytes(payload)
+								}
+							}
+						}
+					}
+				}
+				break
+			}
+			dpos += dsize
+		}
+		pos = itemEnd
 	}
 }
